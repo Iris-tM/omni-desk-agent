@@ -1,5 +1,7 @@
 @echo off
 chcp 65001 >nul
-call conda activate desktop
-cd /d "c:\Users\zdn01\Documents\Myproject\product\frontend"
+REM 请把下面的环境名改成你自己的 conda 环境名（需已执行 pip install -r backend\requirements.txt）
+set CONDA_ENV=desktop
+call conda activate %CONDA_ENV%
+cd /d "%~dp0frontend"
 npm start

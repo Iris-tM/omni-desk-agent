@@ -11,7 +11,15 @@
 1. **前端页面**：在 `frontend/src/renderer/apps/xxx/` 编写页面，并在导航路由中注册。
 2. **后端能力**：在 `backend/src/apps/xxx/` 编写 FastAPI Router 与 Agent Tools，并在主服务中挂载。
 
-## 3. 通信方式
+## 3. Agent 工具层
+
+工具是 Agent 运行时的通用能力，位于 `backend/src/tools/`（与 `core/`、`api/` 同级，不放入 `apps/`）：
+- **内置默认工具**：`tools/builtin/`，随应用发布。
+- **本地扩展工具**：用户数据目录 `%APPDATA%\DesktopAgent\tools\`，启动时自动扫描加载。
+- **MCP 接入**：读取 `%APPDATA%\DesktopAgent\mcp.json`，外部工具映射为统一 `Tool` 接口。
+- **统一约定**：`base.Tool`（含 `risk_level`）+ `registry.py` + `loader.py`（内置 → 本地 → MCP，同名后者覆盖前者）。详见 [prd-tool-management.md](./prd-tool-management.md)。
+
+## 4. 通信方式
 
 - **普通请求**：Frontend → Backend（Local HTTP REST）
 - **流式输出与实时交互**：Frontend ↔ Backend（WebSocket / SSE，用于流式文本、工具调用进度、高危操作人工确认）

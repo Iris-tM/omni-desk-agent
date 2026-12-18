@@ -33,9 +33,10 @@ function appendElectronLog(line: string): void {
 }
 
 function resolvePythonExecutable(): string {
-  const condaPython = 'C:\\Users\\zdn01\\.conda\\envs\\desktop\\python.exe';
-  if (fs.existsSync(condaPython)) {
-    return condaPython;
+  // 优先使用 PYTHON_EXECUTABLE 指定的解释器；否则使用当前终端（已激活的虚拟环境）里 PATH 上的 python
+  const custom = process.env.PYTHON_EXECUTABLE;
+  if (custom && fs.existsSync(custom)) {
+    return custom;
   }
   return process.platform === 'win32' ? 'python' : 'python3';
 }

@@ -44,7 +44,7 @@
 │       ├── core/                    # 鉴权、PII 脱敏回填 (pii.py)、轮转日志 (logger.py)
 │       ├── storage/                 # 本地持久化层 (SQLite)
 │       ├── memory/                  # 记忆模块（v0.4）
-│       └── tools/                   # 电脑端操作与 MCP 客户端（v0.3）
+│       └── tools/                   # Agent 工具层：base/registry/loader/permissions + builtin/ 默认工具（扩展目录见 docs/prd-tool-management.md）
 ├── docs/                            # 架构说明与功能细分 PRD
 ├── tests/                           # 集成冒烟测试与评测集
 └── start-desktop-agent.bat          # Windows 一键启动脚本（激活 desktop 环境并启动）
@@ -55,17 +55,29 @@
 ## 快速启动
 
 ### 环境要求
-- **Python**：Miniconda `desktop` 环境（Python 3.12）
+- **Python**：3.12+（建议使用 conda / venv 创建独立虚拟环境，名称任意）
 - **Node.js**：18+
 
-### 一键启动（Windows）
-双击项目根目录的 [start-desktop-agent.bat](./start-desktop-agent.bat) 或桌面快捷方式 `Desktop Agent.lnk`，或在终端执行：
+### 安装依赖
+```powershell
+# 1. 后端：在你自己的 Python 虚拟环境中安装依赖
+pip install -r backend/requirements.txt
+
+# 2. 前端
+cd frontend
+npm install
+```
+
+### 启动
+激活你的 Python 虚拟环境后，在 `frontend/` 目录启动即可（Electron 会自动拉起后端，使用当前环境里的 `python`）：
 
 ```powershell
-conda activate desktop
 cd frontend
 npm start
 ```
+
+- 如需指定其他解释器，可设置环境变量 `PYTHON_EXECUTABLE` 指向 `python.exe` 的完整路径。
+- Windows 也可使用 [start-desktop-agent.bat](./start-desktop-agent.bat) 一键启动：先把脚本里的 `CONDA_ENV` 改成你自己的 conda 环境名。
 
 > 默认管理员账号：`admin` / `admin123`（首次登录建议在 AI 网关 → 用户管理中修改密码）。
 
@@ -77,4 +89,4 @@ npm start
 - 产品需求总纲（五阶段路线图）：[docs/prd.md](./docs/prd.md)
   - 01 AI 网关：[docs/prd-ai-gateway.md](./docs/prd-ai-gateway.md)
   - 02 桌面端主界面与聊天体验：[docs/prd-chat-ui.md](./docs/prd-chat-ui.md)
-- AI 编码规范：[.agent/rules/coding-rules.md](./.agent/rules/coding-rules.md)
+  - 03 工具管理：[docs/prd-tool-management.md](./docs/prd-tool-management.md)
