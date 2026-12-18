@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -9,11 +10,33 @@ import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from src.storage.database import get_db
+from src.storage.database import get_app_data_dir, get_db
 
-JWT_SECRET = os.getenv("JWT_SECRET", "desktop-agent-local-secret-change-me")
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_HOURS = 24 * 7
+_PLACEHOLDER_SECRETS = {"", "change-me-to-a-random-string", "desktop-agent-local-secret-change-me"}
+_jwt_secret_cache: str | None = None
+
+
+def get_jwt_secret() -> str:
+    """优先使用环境变量 JWT_SECRET；未配置（或仍是占位值）时，首次启动自动生成随机密钥并保存到数据目录。"""
+    global _jwt_secret_cache
+    if _jwt_secret_cache:
+        return _jwt_secret_cache
+    env_secret = os.getenv("JWT_SECRET", "").strip()
+    if env_secret not in _PLACEHOLDER_SECRETS:
+        _jwt_secret_cache = env_secret
+        return env_secret
+    key_file = get_app_data_dir() / "jwt_secret.key"
+    if key_file.exists():
+        stored = key_file.read_text(encoding="utf-8").strip()
+        if stored:
+            _jwt_secret_cache = stored
+            return stored
+    generated = secrets.token_hex(32)
+    key_file.write_text(generated, encoding="utf-8")
+    _jwt_secret_cache = generated
+    return generated
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -27,12 +50,12 @@ def create_access_token(user_id: str, username: str, role: str) -> str:
         "iat": now,
         "exp": now + timedelta(hours=JWT_EXPIRE_HOURS),
     }
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
     try:
-        return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        return jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
     except jwt.PyJWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

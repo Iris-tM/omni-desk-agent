@@ -28,3 +28,4 @@
 - **内置应用解耦**：AI 网关按同名目录规范独立封装在 `frontend/src/renderer/apps/ai-gateway/`（通过 `apps/registry.ts` 接入底部应用切换栏）与 `backend/src/apps/ai_gateway/`
 - **语音转写链路**：Frontend `MediaRecorder` → `POST /api/audio/transcribe` → 已配置语音模型，规避 Electron Chromium 缺失 Google Speech API Key 的限制
 - **前端构建分包**：Vite `manualChunks` 拆分 `vendor-react`、`vendor-markdown`、`vendor-icons`
+- **登录令牌密钥**：JWT 签名密钥优先读取环境变量 `JWT_SECRET`；未配置时首次启动自动生成 64 位随机密钥并保存到数据目录的 `jwt_secret.key`（`core/auth.py` 的 `get_jwt_secret()`，运行时读取，保证 `.env` 加载后生效），避免使用公开默认密钥
