@@ -1,0 +1,32 @@
+{
+  "name": "desktop-agent-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop Agent Frontend (Electron + React + TypeScript)",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:electron": "npm run build && node build-electron.mjs",
+    "start": "npm run build:electron && electron .",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "katex": "^0.19.1",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^36.2.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
