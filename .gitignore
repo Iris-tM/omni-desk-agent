@@ -33,3 +33,4 @@ data/
 Thumbs.db
 .vscode/
 .idea/
+.agent/
