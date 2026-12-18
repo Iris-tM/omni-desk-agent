@@ -5,7 +5,6 @@
 ## 核心特性
 
 ### 1. 主界面与聊天体验（v0.2）
-- **经典 Apple 白/黑默认 UI + 7 套主题体系**：默认采用实色极简的 **Classic White / Classic Black**（无液态玻璃模糊与背景粒子），同时内置 **Glacial Snow、Vermilion Seal、Astrolabe、Pine Noel、Starlight Tree** 5 套 Prism Alabaster 主题，支持白天/黑夜/跟随系统与中英文纯语言切换。
 - **高效会话与项目组织**：Antigravity 风格两栏布局（`Projects` 项目树 + `Conversations` 独立会话）、草稿态延迟建会话、实时历史搜索、分组折叠、置顶/未读光晕蓝点/AI 运行转圈指示，以及项目与会话的 `⋮` 快捷操作菜单。
 - **多模态与专业渲染**：Markdown 流式实时渲染、GFM 表格、KaTeX 数学公式、Thinking 呼吸闪烁动效、图片缩略图 + 灯箱放大、PDF 后端 `pypdf` 干净解析 + 彩色类型徽章附件卡片、`@` 召唤项目文件夹内文件（正文蓝链点击直接调用系统默认程序打开）、`MediaRecorder` 语音转文字与二次确认撤回编辑。
 - **常驻实时可观测 HUD**：输入框顶栏右侧常驻显示速率（`tok/s`）、缓存命中率与上下文窗口环形进度（悬停弹出主题自适应详情卡片）；模型选择弹窗支持红/绿/黄状态圆点与小闪电 ⚡ 一键 `1-token` 实测探活。
