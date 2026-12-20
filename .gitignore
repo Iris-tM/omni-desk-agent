@@ -35,3 +35,7 @@ Thumbs.db
 .idea/
 .agent/
 docs/todo-list.md
+
+# Local reference repositories
+reference/
+
