@@ -101,12 +101,28 @@ export interface ModelOption {
   healthReason?: string;
 }
 
+export interface ToolStepItem {
+  id: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  status: 'running' | 'success' | 'error' | 'denied' | 'loop_blocked';
+  output?: string;
+  durationMs?: number;
+  spillPath?: string | null;
+}
+
+export type MessageSegment =
+  | { type: 'text'; text: string }
+  | { type: 'tools'; steps: ToolStepItem[] };
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   images?: string[];
   thinking?: string;
+  toolSteps?: ToolStepItem[];
+  segments?: MessageSegment[];
   modelId?: string;
   createdAt: string;
 }

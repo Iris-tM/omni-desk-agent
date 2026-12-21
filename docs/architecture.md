@@ -14,10 +14,11 @@
 ## 3. Agent 工具层
 
 工具是 Agent 运行时的通用能力，位于 `backend/src/tools/`（与 `core/`、`api/` 同级，不放入 `apps/`）：
-- **内置默认工具**：`tools/builtin/`，随应用发布。
+- **内置默认工具**：`tools/builtin/`，随应用发布（P0：`read`/`write`/`edit`/`glob`/`grep`/`shell`/`job_*`/`web_fetch`；P1：`todo_write`/`ask_user`）。
 - **本地扩展工具**：用户数据目录 `%APPDATA%\DesktopAgent\tools\`，启动时自动扫描加载。
 - **MCP 接入**：读取 `%APPDATA%\DesktopAgent\mcp.json`，外部工具映射为统一 `Tool` 接口。
-- **统一约定**：`base.Tool`（含 `risk_level`）+ `registry.py` + `loader.py`（内置 → 本地 → MCP，同名后者覆盖前者）。详见 [prd-tool-management.md](./prd-tool-management.md)。
+- **执行管线与核心策略**：`Loop Guard（[3, 5, 8] 死循环保护）` → `三态格序权限引擎（deny > ask > allow + 单调守卫 + 两级命令前缀收窄）` → `诚实沙盒（os-sandbox / Fail-Closed 降级 approval-only + .git 只读保护）` → `Spill 截断落盘（2,000 行 / 50 KiB，存至 tool-output/ 保留 7 天）`。
+- **KV Cache 优先**：运行时模式/权限/工具变更采用 Append-only 消息追加，不修改 System Prompt 头部。详见 [prd-tool-management.md](./prd-tool-management.md)。
 
 ## 4. 通信方式
 

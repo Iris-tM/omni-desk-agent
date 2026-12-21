@@ -24,15 +24,26 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { LoginView } from './components/LoginView';
 import { SettingsModal } from './components/SettingsModal';
 import { ChatView } from './features/chat/ChatView';
-import { api, getToken, setToken, streamChat, type ApiUser, type ChatMetrics } from './services/api';
+import {
+  api,
+  getToken,
+  resolveToolApproval,
+  setToken,
+  streamChat,
+  type ApiUser,
+  type ChatMetrics,
+  type ToolApprovalEvent,
+} from './services/api';
 import {
   DEFAULT_MODELS,
   type ColorMode,
   type Conversation,
   type DarkThemeId,
   type LightThemeId,
+  type MessageSegment,
   type ModelOption,
   type ThemeId,
+  type ToolStepItem,
 } from './stores/appStore';
 import { I18N, type Lang } from './stores/i18n';
 
@@ -40,6 +51,12 @@ export const App: React.FC = () => {
   const [lang, setLang] = useState<Lang>(() => {
     const saved = localStorage.getItem('desktop-agent-lang') as Lang | null;
     return saved === 'zh' ? 'zh' : 'en';
+  });
+  const [pendingApproval, setPendingApproval] = useState<ToolApprovalEvent | null>(null);
+  const [approvalSubmitting, setApprovalSubmitting] = useState(false);
+  const [toolStepsAutoCollapse, setToolStepsAutoCollapse] = useState<boolean>(() => {
+    const saved = localStorage.getItem('desktop-agent-tool-collapse');
+    return saved === null ? true : saved === 'true';
   });
   const t = I18N[lang];
 
@@ -289,6 +306,7 @@ export const App: React.FC = () => {
                     role: m.role as 'user' | 'assistant',
                     content: m.content,
                     thinking: m.thinking ?? undefined,
+                    toolSteps: m.tool_steps ?? undefined,
                     modelId: m.model_id ?? undefined,
                     createdAt: m.created_at,
                   })),
@@ -338,6 +356,7 @@ export const App: React.FC = () => {
                     role: m.role as 'user' | 'assistant',
                     content: m.content,
                     thinking: m.thinking ?? undefined,
+                    toolSteps: m.tool_steps ?? undefined,
                     modelId: m.model_id ?? undefined,
                     createdAt: m.created_at,
                   })),
@@ -503,9 +522,152 @@ export const App: React.FC = () => {
                 c.id === convId
                   ? {
                       ...c,
-                      messages: c.messages.map((m) =>
-                        m.id === replyId ? { ...m, content: m.content + delta } : m
-                      ),
+                      messages: c.messages.map((m) => {
+                        if (m.id !== replyId) return m;
+                        const segs: MessageSegment[] = [...(m.segments ?? [])];
+                        const last = segs[segs.length - 1];
+                        if (last && last.type === 'text') {
+                          segs[segs.length - 1] = { type: 'text', text: last.text + delta };
+                        } else {
+                          segs.push({ type: 'text', text: delta });
+                        }
+                        return { ...m, content: m.content + delta, segments: segs };
+                      }),
+                    }
+                  : c
+              )
+            );
+          },
+          onToolApproval: (evt) => {
+            setPendingApproval(evt);
+            const step: ToolStepItem = {
+              id: evt.tool_call_id,
+              toolName: evt.tool_name,
+              arguments: evt.arguments,
+              status: 'running',
+            };
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === convId
+                  ? {
+                      ...c,
+                      messages: c.messages.map((m) => {
+                        if (m.id !== replyId) return m;
+                        const existing = m.toolSteps ?? [];
+                        const nextSteps = existing.some((s) => s.id === step.id)
+                          ? existing
+                          : [...existing, step];
+                        const segs: MessageSegment[] = [...(m.segments ?? [])];
+                        const last = segs[segs.length - 1];
+                        if (last && last.type === 'tools') {
+                          const has = last.steps.some((s) => s.id === step.id);
+                          segs[segs.length - 1] = {
+                            type: 'tools',
+                            steps: has ? last.steps : [...last.steps, step],
+                          };
+                        } else {
+                          segs.push({ type: 'tools', steps: [step] });
+                        }
+                        return { ...m, toolSteps: nextSteps, segments: segs };
+                      }),
+                    }
+                  : c
+              )
+            );
+          },
+          onToolCall: (evt) => {
+            const step: ToolStepItem = {
+              id: evt.tool_call_id,
+              toolName: evt.tool_name,
+              arguments: evt.arguments,
+              status: 'running',
+            };
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === convId
+                  ? {
+                      ...c,
+                      messages: c.messages.map((m) => {
+                        if (m.id !== replyId) return m;
+                        const existing = m.toolSteps ?? [];
+                        const nextSteps = existing.some((s) => s.id === step.id)
+                          ? existing.map((s) => (s.id === step.id ? { ...s, arguments: step.arguments, status: 'running' as const } : s))
+                          : [...existing, step];
+                        const segs: MessageSegment[] = [...(m.segments ?? [])];
+                        const last = segs[segs.length - 1];
+                        if (last && last.type === 'tools') {
+                          const has = last.steps.some((s) => s.id === step.id);
+                          segs[segs.length - 1] = {
+                            type: 'tools',
+                            steps: has
+                              ? last.steps.map((s) => (s.id === step.id ? { ...s, arguments: step.arguments, status: 'running' as const } : s))
+                              : [...last.steps, step],
+                          };
+                        } else {
+                          segs.push({ type: 'tools', steps: [step] });
+                        }
+                        return { ...m, toolSteps: nextSteps, segments: segs };
+                      }),
+                    }
+                  : c
+              )
+            );
+          },
+          onToolResult: (evt) => {
+            const nextStatus =
+              (evt.status as ToolStepItem['status']) || (evt.ok ? 'success' : 'error');
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === convId
+                  ? {
+                      ...c,
+                      messages: c.messages.map((m) => {
+                        if (m.id !== replyId) return m;
+                        const existing = m.toolSteps ?? [];
+                        const found = existing.some((s) => s.id === evt.tool_call_id);
+                        const updatedStep: ToolStepItem = {
+                          id: evt.tool_call_id,
+                          toolName: evt.tool_name,
+                          arguments: {},
+                          status: nextStatus,
+                          output: evt.output,
+                          durationMs: evt.duration_ms,
+                          spillPath: evt.spill_path,
+                        };
+                        const nextSteps = found
+                          ? existing.map((s) =>
+                              s.id === evt.tool_call_id
+                                ? { ...s, status: nextStatus, output: evt.output, durationMs: evt.duration_ms, spillPath: evt.spill_path }
+                                : s
+                            )
+                          : [...existing, updatedStep];
+
+                        let segUpdated = false;
+                        const segs: MessageSegment[] = (m.segments ?? []).map((seg) => {
+                          if (seg.type !== 'tools') return seg;
+                          if (seg.steps.some((s) => s.id === evt.tool_call_id)) {
+                            segUpdated = true;
+                            return {
+                              type: 'tools',
+                              steps: seg.steps.map((s) =>
+                                s.id === evt.tool_call_id
+                                  ? { ...s, status: nextStatus, output: evt.output, durationMs: evt.duration_ms, spillPath: evt.spill_path }
+                                  : s
+                              ),
+                            };
+                          }
+                          return seg;
+                        });
+                        if (!segUpdated) {
+                          const last = segs[segs.length - 1];
+                          if (last && last.type === 'tools') {
+                            segs[segs.length - 1] = { type: 'tools', steps: [...last.steps, updatedStep] };
+                          } else {
+                            segs.push({ type: 'tools', steps: [updatedStep] });
+                          }
+                        }
+                        return { ...m, toolSteps: nextSteps, segments: segs };
+                      }),
                     }
                   : c
               )
@@ -1183,6 +1345,19 @@ export const App: React.FC = () => {
                   setGatewayOpen(true);
                 }
               }}
+              pendingApproval={pendingApproval}
+              approvalSubmitting={approvalSubmitting}
+              toolStepsAutoCollapse={toolStepsAutoCollapse}
+              onApprovalDecision={async (approved, remember, feedback) => {
+                if (!pendingApproval) return;
+                setApprovalSubmitting(true);
+                try {
+                  await resolveToolApproval(pendingApproval.approval_id, approved, remember, feedback || '');
+                } finally {
+                  setApprovalSubmitting(false);
+                  setPendingApproval(null);
+                }
+              }}
             />
           )}
 
@@ -1197,6 +1372,11 @@ export const App: React.FC = () => {
             onToggleConfirmBeforeDelete={setConfirmBeforeDelete}
             confirmBeforeRecall={confirmBeforeRecall}
             onToggleConfirmBeforeRecall={setConfirmBeforeRecall}
+            toolStepsAutoCollapse={toolStepsAutoCollapse}
+            onToggleToolStepsAutoCollapse={(enabled) => {
+              setToolStepsAutoCollapse(enabled);
+              localStorage.setItem('desktop-agent-tool-collapse', String(enabled));
+            }}
             onChangeColorMode={setColorMode}
             onSelectLightTheme={(t) => {
               setLightTheme(t);

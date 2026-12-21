@@ -11,9 +11,12 @@ from fastapi.responses import JSONResponse
 from src.api.routes_audio import router as audio_router
 from src.api.routes_auth import router as auth_router
 from src.api.routes_chat import router as chat_router
+from src.api.routes_tools import router as tools_router
 from src.apps.ai_gateway import close_http_client, gateway_router, init_http_client, openai_router
 from src.core.logger import setup_logging
 from src.storage.database import init_db
+from src.tools.loader import load_all_tools
+from src.tools.truncation import cleanup_expired_tool_outputs
 
 load_dotenv()
 logger = setup_logging()
@@ -24,6 +27,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     logger.info("Desktop Agent backend starting up...")
     await init_db()
     await init_http_client()
+    load_all_tools()
+    cleanup_expired_tool_outputs()
     logger.info("Desktop Agent backend ready.")
     try:
         yield
@@ -61,5 +66,6 @@ async def health() -> dict[str, str]:
 app.include_router(auth_router)
 app.include_router(gateway_router)
 app.include_router(chat_router)
+app.include_router(tools_router)
 app.include_router(openai_router)
 app.include_router(audio_router)

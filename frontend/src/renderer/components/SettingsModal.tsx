@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Palette, Sliders, X, Check, Sun, Moon, Monitor } from 'lucide-react';
+import { Palette, Sliders, Wrench, X, Check, Sun, Moon, Monitor } from 'lucide-react';
 import { HeroEmblem } from './HeroEmblem';
+import { ToolsManagerPanel } from '../features/tools/ToolsManagerPanel';
 import {
   PRISM_THEMES,
   type ColorMode,
@@ -20,13 +21,15 @@ interface SettingsModalProps {
   onToggleConfirmBeforeDelete: (enabled: boolean) => void;
   confirmBeforeRecall: boolean;
   onToggleConfirmBeforeRecall: (enabled: boolean) => void;
+  toolStepsAutoCollapse: boolean;
+  onToggleToolStepsAutoCollapse: (enabled: boolean) => void;
   onChangeColorMode: (mode: ColorMode) => void;
   onSelectLightTheme: (theme: LightThemeId) => void;
   onSelectDarkTheme: (theme: DarkThemeId) => void;
   onClose: () => void;
 }
 
-type SettingsTab = 'appearance' | 'general';
+type SettingsTab = 'appearance' | 'general' | 'tools';
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
@@ -39,6 +42,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleConfirmBeforeDelete,
   confirmBeforeRecall,
   onToggleConfirmBeforeRecall,
+  toolStepsAutoCollapse,
+  onToggleToolStepsAutoCollapse,
   onChangeColorMode,
   onSelectLightTheme,
   onSelectDarkTheme,
@@ -70,6 +75,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <Sliders size={15} strokeWidth={1.5} />
             <span>{t.settingsNav.general}</span>
+          </button>
+          <button
+            className={`modal-nav-item ${activeTab === 'tools' ? 'active' : ''}`}
+            onClick={() => setActiveTab('tools')}
+          >
+            <Wrench size={15} strokeWidth={1.5} />
+            <span>{lang === 'zh' ? '工具管理' : 'Tools'}</span>
           </button>
         </aside>
 
@@ -188,69 +200,187 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {activeTab === 'general' && (
             <div className="settings-stack">
-              <h2 style={{ fontSize: 15, fontWeight: 500 }}>{t.general.title}</h2>
-              <div className="settings-row-card">
-                <div className="settings-row-top">
+              <h2 style={{ fontSize: 15, fontWeight: 500, marginBottom: 4 }}>{t.general.title}</h2>
+              <div
+                style={{
+                  borderRadius: 12,
+                  background: 'var(--surface-hover)',
+                  padding: '4px 0',
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                {/* 界面语言 */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 16,
+                    padding: '11px 14px',
+                  }}
+                >
                   <div>
-                    <div style={{ fontSize: 13 }}>{t.general.language}</div>
+                    <div style={{ fontSize: 13, color: 'var(--ink-primary)' }}>{t.general.language}</div>
                     <div className="theme-card-desc">{t.general.languageDesc}</div>
                   </div>
-                  <div className="mode-segmented" role="group" aria-label="Language">
-                    <button
-                      className={`mode-seg-btn ${lang === 'en' ? 'active' : ''}`}
-                      onClick={() => onChangeLang('en')}
-                    >
-                      English
-                    </button>
-                    <button
-                      className={`mode-seg-btn ${lang === 'zh' ? 'active' : ''}`}
-                      onClick={() => onChangeLang('zh')}
-                    >
-                      中文
-                    </button>
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      gap: 2,
+                      padding: 2,
+                      borderRadius: 8,
+                      background: 'var(--surface-code)',
+                      flexShrink: 0,
+                    }}
+                    role="group"
+                    aria-label="Language"
+                  >
+                    {(['en', 'zh'] as const).map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => onChangeLang(code)}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: 6,
+                          border: 'none',
+                          fontSize: 12,
+                          cursor: 'pointer',
+                          background: lang === code ? 'var(--accent)' : 'transparent',
+                          color: lang === code ? 'var(--accent-ink)' : 'var(--ink-secondary)',
+                          fontWeight: lang === code ? 500 : 400,
+                        }}
+                      >
+                        {code === 'en' ? 'English' : '中文'}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              </div>
-              <div className="settings-row-card">
-                <div className="settings-row-top">
+
+                {/* 删除会话前二次确认 */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 16,
+                    padding: '11px 14px',
+                  }}
+                >
                   <div>
-                    <div style={{ fontSize: 13 }}>{t.general.confirmDeleteTitle}</div>
+                    <div style={{ fontSize: 13, color: 'var(--ink-primary)' }}>{t.general.confirmDeleteTitle}</div>
                     <div className="theme-card-desc">{t.general.confirmDeleteDesc}</div>
                   </div>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={confirmBeforeDelete}
-                      onChange={(e) => onToggleConfirmBeforeDelete(e.target.checked)}
-                    />
-                    <span className="theme-card-desc">
-                      {confirmBeforeDelete ? t.general.on : t.general.off}
-                    </span>
-                  </label>
+                  <button
+                    type="button"
+                    onClick={() => onToggleConfirmBeforeDelete(!confirmBeforeDelete)}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: 8,
+                      border: 'none',
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                      background: confirmBeforeDelete ? 'var(--accent)' : 'var(--surface-active)',
+                      color: confirmBeforeDelete ? 'var(--accent-ink)' : 'var(--ink-secondary)',
+                      fontWeight: confirmBeforeDelete ? 500 : 400,
+                    }}
+                  >
+                    {confirmBeforeDelete ? t.general.on : t.general.off}
+                  </button>
                 </div>
-              </div>
-              <div className="settings-row-card">
-                <div className="settings-row-top">
+
+                {/* 撤回并编辑消息前二次确认 */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 16,
+                    padding: '11px 14px',
+                  }}
+                >
                   <div>
-                    <div style={{ fontSize: 13 }}>{t.general.confirmRecallTitle}</div>
+                    <div style={{ fontSize: 13, color: 'var(--ink-primary)' }}>{t.general.confirmRecallTitle}</div>
                     <div className="theme-card-desc">{t.general.confirmRecallDesc}</div>
                   </div>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={confirmBeforeRecall}
-                      onChange={(e) => onToggleConfirmBeforeRecall(e.target.checked)}
-                    />
-                    <span className="theme-card-desc">
-                      {confirmBeforeRecall ? t.general.on : t.general.off}
-                    </span>
-                  </label>
+                  <button
+                    type="button"
+                    onClick={() => onToggleConfirmBeforeRecall(!confirmBeforeRecall)}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: 8,
+                      border: 'none',
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                      background: confirmBeforeRecall ? 'var(--accent)' : 'var(--surface-active)',
+                      color: confirmBeforeRecall ? 'var(--accent-ink)' : 'var(--ink-secondary)',
+                      fontWeight: confirmBeforeRecall ? 500 : 400,
+                    }}
+                  >
+                    {confirmBeforeRecall ? t.general.on : t.general.off}
+                  </button>
                 </div>
-              </div>
-              <div className="settings-row-card">
-                <div className="settings-row-top">
+
+                {/* 工具调用步骤默认折叠 */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 16,
+                    padding: '11px 14px',
+                  }}
+                >
                   <div>
-                    <div style={{ fontSize: 13 }}>
+                    <div style={{ fontSize: 13, color: 'var(--ink-primary)' }}>
+                      {lang === 'zh' ? '工具调用步骤默认折叠' : 'Auto-collapse tool steps'}
+                    </div>
+                    <div className="theme-card-desc">
+                      {lang === 'zh'
+                        ? '控制对话中的工具执行步骤默认收拢为单行胶囊还是直接展开。'
+                        : 'Collapse tool execution steps into a single summary pill by default.'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onToggleToolStepsAutoCollapse(!toolStepsAutoCollapse)}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: 8,
+                      border: 'none',
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                      background: toolStepsAutoCollapse ? 'var(--accent)' : 'var(--surface-active)',
+                      color: toolStepsAutoCollapse ? 'var(--accent-ink)' : 'var(--ink-secondary)',
+                      fontWeight: toolStepsAutoCollapse ? 500 : 400,
+                    }}
+                  >
+                    {toolStepsAutoCollapse
+                      ? lang === 'zh'
+                        ? '自动折叠'
+                        : 'Collapsed'
+                      : lang === 'zh'
+                        ? '默认展开'
+                        : 'Expanded'}
+                  </button>
+                </div>
+
+                {/* 系统运行日志 */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 16,
+                    padding: '11px 14px',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, color: 'var(--ink-primary)' }}>
                       {lang === 'zh' ? '系统运行日志' : 'Runtime Logs'}
                     </div>
                     <div className="theme-card-desc">
@@ -260,7 +390,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                   <button
-                    className="settings-trigger"
+                    type="button"
                     onClick={() => {
                       const desktopApi = (
                         window as unknown as {
@@ -269,6 +399,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ).desktopApi;
                       void desktopApi?.openLogsFolder?.();
                     }}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: 8,
+                      border: 'none',
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                      background: 'var(--surface-active)',
+                      color: 'var(--ink-primary)',
+                    }}
                   >
                     {lang === 'zh' ? '打开日志目录' : 'Open Folder'}
                   </button>
@@ -276,6 +416,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           )}
+          {activeTab === 'tools' && <ToolsManagerPanel lang={lang} />}
         </section>
       </div>
     </div>

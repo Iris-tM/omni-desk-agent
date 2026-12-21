@@ -26,7 +26,9 @@ import {
 import { BUILT_IN_APPS } from '../../apps/registry';
 import { CustomSelect } from '../../components/CustomSelect';
 import { HeroEmblem } from '../../components/HeroEmblem';
-import { api, type ChatMetrics } from '../../services/api';
+import { ToolApprovalModal } from '../tools/ToolApprovalModal';
+import { ToolStepsList } from '../tools/ToolStepsList';
+import { api, type ChatMetrics, type ToolApprovalEvent } from '../../services/api';
 import {
   CAPABILITY_LABELS,
   type Conversation,
@@ -58,6 +60,10 @@ interface ChatViewProps {
   canUseImage?: boolean;
   isAdmin?: boolean;
   onOpenApp?: (appId: string) => void;
+  pendingApproval?: ToolApprovalEvent | null;
+  approvalSubmitting?: boolean;
+  onApprovalDecision?: (approved: boolean, remember: boolean, feedback?: string) => void;
+  toolStepsAutoCollapse?: boolean;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -83,6 +89,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   canUseImage = true,
   isAdmin = false,
   onOpenApp,
+  pendingApproval = null,
+  approvalSubmitting = false,
+  onApprovalDecision,
+  toolStepsAutoCollapse = true,
 }) => {
   const t = I18N[lang];
   const [input, setInput] = useState('');
@@ -117,6 +127,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   >({});
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!pendingApproval) return;
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  }, [pendingApproval]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const appMenuRef = useRef<HTMLDivElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
@@ -552,8 +570,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         </span>
                       )}
                     </div>
-                    {!isStreaming && (
-                      <div className="msg-actions">
+                    <div className="msg-actions">
+                      <button
+                        className="icon-btn"
+                        title={lang === 'zh' ? '复制' : 'Copy'}
+                        onClick={() => void handleCopy(msg.id, cleanText || msg.content)}
+                      >
+                        {copiedId === msg.id ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
+                      {!isStreaming && (
                         <button
                           className="icon-btn"
                           title={lang === 'zh' ? '撤回并编辑' : 'Recall & Edit'}
@@ -561,8 +586,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         >
                           <Pencil size={12} />
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 );
               }
@@ -591,24 +616,56 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     </div>
                   )}
 
-                  {isLast && isStreaming && !msg.thinking && !msg.content && (
-                    <div className="thinking-box">
-                      <span className="thinking-toggle thinking-active" style={{ cursor: 'default' }}>
-                        <span>{lang === 'zh' ? '思考中...' : 'THINKING...'}</span>
-                      </span>
-                    </div>
-                  )}
+                  {msg.segments && msg.segments.length > 0 ? (
+                    msg.segments.map((seg, sIdx) =>
+                      seg.type === 'tools' ? (
+                        <ToolStepsList
+                          key={`seg-tools-${sIdx}`}
+                          steps={seg.steps}
+                          defaultCollapsed={toolStepsAutoCollapse}
+                        />
+                      ) : (
+                        <div key={`seg-text-${sIdx}`} className="msg-assistant-body">
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm, remarkMath]}
+                            rehypePlugins={[rehypeKatex]}
+                          >
+                            {seg.text
+                              .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner) => `$$${inner}$$`)
+                              .replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner) => `$${inner}$`)}
+                          </ReactMarkdown>
+                        </div>
+                      )
+                    )
+                  ) : (
+                    <>
+                      {msg.toolSteps && msg.toolSteps.length > 0 && (
+                        <ToolStepsList
+                          steps={msg.toolSteps}
+                          defaultCollapsed={toolStepsAutoCollapse}
+                        />
+                      )}
 
-                  <div className="msg-assistant-body">
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm, remarkMath]}
-                      rehypePlugins={[rehypeKatex]}
-                    >
-                      {msg.content
-                        .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner) => `$$${inner}$$`)
-                        .replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner) => `$${inner}$`)}
-                    </ReactMarkdown>
-                  </div>
+                      {isLast && isStreaming && !msg.thinking && !msg.content && !msg.toolSteps?.length && (
+                        <div className="thinking-box">
+                          <span className="thinking-toggle thinking-active" style={{ cursor: 'default' }}>
+                            <span>{lang === 'zh' ? '思考中...' : 'THINKING...'}</span>
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="msg-assistant-body">
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm, remarkMath]}
+                          rehypePlugins={[rehypeKatex]}
+                        >
+                          {msg.content
+                            .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner) => `$$${inner}$$`)
+                            .replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner) => `$${inner}$`)}
+                        </ReactMarkdown>
+                      </div>
+                    </>
+                  )}
 
                   <div className="msg-actions">
                     <button
@@ -681,6 +738,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             );
           })()}
+          {pendingApproval && onApprovalDecision && (
+            <ToolApprovalModal
+              approval={pendingApproval}
+              submitting={approvalSubmitting}
+              onDecision={onApprovalDecision}
+            />
+          )}
           <div className="composer-box">
             {/* 输入框顶部上下文栏：左侧选择所属项目文件夹，右侧显示实时 Token HUD */}
             <div className="composer-context-bar">

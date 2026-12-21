@@ -1,15 +1,27 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 
 class RiskLevel(str, Enum):
-    SAFE = "safe"  # 自动执行
-    CONFIRM = "confirm"  # 执行前需用户确认
-    DANGEROUS = "dangerous"  # 强制二次确认
+    SAFE = "safe"  # 默认 allow（只读/无副作用）
+    CONFIRM = "confirm"  # 默认 ask（写操作/受控修改）
+    DANGEROUS = "dangerous"  # 默认 ask（高危命令，红色提示）
+
+
+@dataclass
+class ToolContext:
+    """单次工具调用的运行时上下文。"""
+
+    conversation_id: str = ""
+    user_id: str = ""
+    role: str = "standard"
+    workspace_root: Path | None = None
+    sandbox_mode: str = "approval-only"  # os-sandbox | approval-only
 
 
 @dataclass
@@ -17,6 +29,7 @@ class ToolResult:
     ok: bool
     output: str = ""
     error: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class Tool(ABC):
@@ -29,7 +42,7 @@ class Tool(ABC):
     source: str = "builtin"  # builtin / local / mcp
 
     @abstractmethod
-    async def run(self, **kwargs: Any) -> ToolResult:
+    async def run(self, context: ToolContext | None = None, **kwargs: Any) -> ToolResult:
         raise NotImplementedError
 
     def to_function_schema(self) -> dict[str, Any]:

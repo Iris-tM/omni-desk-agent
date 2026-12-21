@@ -160,6 +160,7 @@ async def _stream_openai_compatible(
     max_tokens: int | None,
     user_id: str | None = None,
     thinking_mode: str | None = None,
+    tools: list[dict[str, Any]] | None = None,
 ) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
     url = f"{base_url.rstrip('/')}/chat/completions"
     headers = {
@@ -179,6 +180,11 @@ async def _stream_openai_compatible(
         payload["user_id"] = user_id
     if thinking_mode:
         payload["thinking"] = {"type": thinking_mode}
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+
+    tool_calls_acc: dict[int, dict[str, Any]] = {}
 
     async with client.stream("POST", url, headers=headers, json=payload) as resp:
         if resp.status_code != 200:
@@ -222,6 +228,23 @@ async def _stream_openai_compatible(
                 yield ("thinking", {"delta": reasoning_chunk})
             if delta.get("content"):
                 yield ("delta", {"delta": delta["content"]})
+            for tc_delta in delta.get("tool_calls") or []:
+                idx = int(tc_delta.get("index", 0))
+                entry = tool_calls_acc.setdefault(
+                    idx,
+                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                if tc_delta.get("id"):
+                    entry["id"] = tc_delta["id"]
+                fn = tc_delta.get("function") or {}
+                if fn.get("name"):
+                    entry["function"]["name"] += fn["name"]
+                if fn.get("arguments"):
+                    entry["function"]["arguments"] += fn["arguments"]
+
+        if tool_calls_acc:
+            ordered = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
+            yield ("tool_calls", {"tool_calls": ordered})
 
 
 async def _stream_gemini(
@@ -327,6 +350,7 @@ async def stream_chat_with_failover(
     messages: list[dict[str, Any]],
     max_retries: int = 3,
     _is_fallback: bool = False,
+    tools: list[dict[str, Any]] | None = None,
 ) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
     """
     核心调度器：
@@ -353,6 +377,7 @@ async def stream_chat_with_failover(
                         messages=messages,
                         max_retries=2,
                         _is_fallback=True,
+                        tools=tools,
                     ):
                         yield (evt, payload)
                     return
@@ -391,6 +416,7 @@ async def stream_chat_with_failover(
                         model_row["max_tokens"],
                         user_id=user["id"] if ptype == "deepseek" else None,
                         thinking_mode=ds_thinking,
+                        tools=tools,
                     )
                 elif ptype == "anthropic":
                     base_url = (provider_row["base_url"] or "https://api.anthropic.com/v1").rstrip("/")
@@ -403,6 +429,7 @@ async def stream_chat_with_failover(
                         model_row["temperature"],
                         model_row["max_tokens"],
                         user_id=None,
+                        tools=tools,
                     )
                 elif ptype == "gemini":
                     gen = _stream_gemini(

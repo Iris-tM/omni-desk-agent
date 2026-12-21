@@ -139,6 +139,15 @@ export interface ApiMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
   thinking?: string | null;
+  tool_steps?: Array<{
+    id: string;
+    toolName: string;
+    arguments: Record<string, unknown>;
+    status: 'running' | 'success' | 'error' | 'denied' | 'loop_blocked';
+    output?: string;
+    durationMs?: number;
+    spillPath?: string | null;
+  }> | null;
   model_id?: string | null;
   created_at: string;
 }
@@ -408,12 +417,115 @@ export interface ChatMetrics {
   contextRemaining?: number;
 }
 
+export interface ToolCallEvent {
+  tool_call_id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  risk_level: string;
+}
+
+export interface ToolApprovalEvent {
+  approval_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  risk_level: string;
+  reason: string;
+  suggested_pattern: string | null;
+  sandbox_mode: string;
+  kind?: 'approval' | 'question';
+  question?: string;
+  options?: string[];
+}
+
+export interface ToolResultEvent {
+  tool_call_id: string;
+  tool_name: string;
+  ok: boolean;
+  status: string;
+  output: string;
+  truncated?: boolean;
+  spill_path?: string | null;
+  duration_ms: number;
+}
+
 export interface StreamCallbacks {
   onThinking?: (delta: string) => void;
   onDelta?: (delta: string) => void;
+  onToolCall?: (evt: ToolCallEvent) => void;
+  onToolApproval?: (evt: ToolApprovalEvent) => void;
+  onToolResult?: (evt: ToolResultEvent) => void;
   onUsage?: (metrics: ChatMetrics) => void;
   onError?: (message: string) => void;
   onDone?: () => void;
+}
+
+export interface ToolInfo {
+  name: string;
+  description: string;
+  source: string;
+  risk_level: 'safe' | 'confirm' | 'dangerous';
+  enabled: boolean;
+}
+
+export interface ToolsListResponse {
+  sandbox: {
+    mode: string;
+    network_policy: string;
+    reason: string;
+  };
+  tools: ToolInfo[];
+}
+
+export async function listTools(): Promise<ToolsListResponse> {
+  const token = getToken();
+  const resp = await fetch(`${API_BASE}/api/tools`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return (await resp.json()) as ToolsListResponse;
+}
+
+export async function updateToolEnabled(name: string, enabled: boolean): Promise<void> {
+  const token = getToken();
+  const resp = await fetch(`${API_BASE}/api/tools/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+}
+
+export async function reloadTools(): Promise<void> {
+  const token = getToken();
+  const resp = await fetch(`${API_BASE}/api/tools/reload`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+}
+
+export async function resolveToolApproval(
+  approvalId: string,
+  approved: boolean,
+  remember = false,
+  feedback = ''
+): Promise<void> {
+  const token = getToken();
+  const resp = await fetch(`${API_BASE}/api/tools/approvals/${encodeURIComponent(approvalId)}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ approved, remember, feedback }),
+  });
+  if (!resp.ok) {
+    throw new Error(`Approval failed: HTTP ${resp.status}`);
+  }
 }
 
 export async function streamChat(
@@ -480,6 +592,12 @@ export async function streamChat(
             callbacks.onThinking?.(payload.delta);
           } else if (currentEvent === 'delta' && payload.delta) {
             callbacks.onDelta?.(payload.delta);
+          } else if (currentEvent === 'tool_call') {
+            callbacks.onToolCall?.(payload as ToolCallEvent);
+          } else if (currentEvent === 'tool_approval') {
+            callbacks.onToolApproval?.(payload as ToolApprovalEvent);
+          } else if (currentEvent === 'tool_result') {
+            callbacks.onToolResult?.(payload as ToolResultEvent);
           } else if (currentEvent === 'usage') {
             callbacks.onUsage?.({
               inputTokens: Number(payload.input_tokens ?? 0),

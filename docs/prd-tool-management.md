@@ -2,7 +2,7 @@
 
 > **所属总纲**：[prd.md](./prd.md)  
 > **目标版本**：v0.3  
-> **当前状态**：规划中（目录骨架、`Tool` 基类、注册表、加载器与风险权限策略已落地；工具调用循环、审批流、管理界面待迭代）  
+> **当前状态**：规划中（目录骨架、`Tool` 基类、注册表、加载器与基础权限骨架已落地；细粒度工具集、三态格序权限引擎、调用循环、审批流与管理界面待迭代）  
 > **入口位置**：对话流内联工具卡片 + 「设置 → 工具管理」页（不新增独立应用，不占用底部 Apps 栏）  
 > **代码归属**：后端 `backend/src/tools/`、路由 `backend/src/api/routes_tools.py`；前端 `frontend/src/renderer/features/tools/`；用户扩展目录 `%APPDATA%\DesktopAgent\`
 
@@ -11,18 +11,18 @@
 ## 1. 模块目的
 
 ### 1.1 要解决的问题
-当前 Agent 只能「对话」，无法「做事」：不能读取本地文件、搜索代码、执行命令，也无法接入用户已有的外部能力。**工具管理**要让模型在**可控、可见、可审计**的前提下调用工具完成真实任务。
+当前 Agent 只能「对话」，无法「做事」：不能读取本地文件、搜索代码、执行命令，也无法接入用户已有的外部能力。**工具管理**要让模型在**可控、可见、可审计、省 Token**的前提下调用工具完成真实任务。
 
 ### 1.2 核心目标
-1. **让模型能做事**：向模型暴露一组统一的工具（function calling），由 Agent 循环「模型决策 → 工具执行 → 结果回传 → 继续推理」直至任务完成。
-2. **默认够用，扩展方便**：开箱即有一组默认工具；用户无需改源码即可通过本地文件或 MCP 接入新工具。
-3. **安全可控**：每个工具有风险等级；高危操作必须由用户在对话内审批；不同角色拥有不同工具权限；所有调用留有审计记录。
-4. **可见可管**：用户能在界面上看到有哪些工具、来自哪里、风险多高，并能逐个启停。
+1. **跨平台细粒度工具集**：开箱提供 `read` / `write` / `edit` / `glob` / `grep` + 跨平台 `shell`（超时自动转后台）等内置工具，屏蔽 Windows / macOS / Linux 命令差异，并支持通过本地文件或 MCP 无缝扩展。
+2. **严密且诚实的安全边界**：采用 **三态格序权限（`deny > ask > allow`）+ 单调守卫 + 多词命令两级前缀收窄**；OS 级沙盒遵循 **Fail-Closed 诚实降级**，绝不静默裸跑。
+3. **高效上下文与防失控**：大输出统一**首尾截断 + 落盘**（2,000 行 / 50 KiB），引导模型按需翻阅；运行时状态变更采用 **Append-only 追加消息**保护 KV Cache；内置**轻量级死循环保护**避免烧光 Token。
+4. **可见可管**：用户能在界面上看到工具清单、来源、风险与沙盒状态，逐个启停，并审计所有调用记录。
 
 ### 1.3 非目标（本模块不做）
 - 不做工具市场 / 在线下载（仅支持本地文件与 MCP 配置接入）。
-- 不做云端沙箱；工具直接运行在用户本机，安全靠「风险分级 + 审批 + 工作区范围限制」保障。
-- Multi-Agent 编排与上下文压缩属于 v0.4，不在本模块范围。
+- 不做云端沙箱；工具运行在用户本机，安全靠「OS 沙盒（可用时）/ 诚实降级审批 + 三态格序权限 + 单调守卫」保障。
+- Multi-Agent 编排与后台预计算上下文压缩属于 v0.4（本模块仅预留 Append-only 运行时上下文契约）。
 
 ---
 
@@ -30,12 +30,15 @@
 
 | 概念 | 说明 |
 | :--- | :--- |
-| **Tool（工具）** | 模型可调用的最小能力单元：名称 + 说明 + 参数 Schema + 风险等级 + 执行函数。 |
+| **Tool（工具）** | 模型可调用的最小能力单元：名称 + 说明 + 参数 Schema + 默认权限动作 + 执行函数。 |
 | **Tool Source（来源）** | `builtin`（内置）/ `local`（用户本地扩展）/ `mcp`（外部 MCP Server 映射）。三类对模型呈现完全一致。 |
 | **MCP Server** | 遵循 Model Context Protocol 的外部进程，其暴露的工具被映射为 `mcp` 来源的 Tool，名称加 `服务名__` 前缀防重名。 |
 | **Skill（技能）** | 一段可复用的「任务说明 + 推荐工具组合」（Markdown 规范），用于指导模型完成特定类型任务；**不是可执行代码**，本阶段仅做规范预留，后续迭代加载。 |
-| **Risk Level（风险等级）** | `safe` 自动执行 / `confirm` 执行前确认 / `dangerous` 强制二次确认并展示完整参数。 |
-| **工作区（Workspace）** | 当前对话所属项目文件夹；文件类工具默认只允许访问工作区内路径。 |
+| **三态权限动作（Action）** | `allow`（自动放行）/ `ask`（挂起等待人工审批）/ `deny`（硬拒绝）。多规则合并遵循格序 **`deny > ask > allow`**。 |
+| **单调守卫（Monotonic Guard）** | 顶层安全红线（如敏感路径、`.git/hooks`、SSRF 内网地址），一旦裁定 `deny`，任何插件、通配符 `*` 或用户“永久允许”均不可放行。 |
+| **诚实沙盒（Honest Sandbox）** | 运行时显式区分 `os-sandbox`（已启用系统级沙盒）与 `approval-only`（无可用 OS 沙盒，强制切回审批模式），绝不伪装沙盒或静默裸跑。 |
+| **Spill 落盘策略** | 工具输出超过阈值（2,000 行或 50 KiB）时保留首尾预览并将完整内容写入本地临时目录，返回路径供模型用 `read` / `grep` 按需检索。 |
+| **工作区（Workspace）** | 当前对话所属项目文件夹；文件类工具默认仅在工作区内自动放行只读操作。 |
 
 ---
 
@@ -49,16 +52,20 @@ backend/src/tools/
 ├── base.py          # Tool 抽象基类 + RiskLevel + ToolResult
 ├── registry.py      # 注册表：注册 / 查找 / 启停 / 导出 function-calling schema
 ├── loader.py        # 统一加载入口：内置 → 本地扩展 → MCP
-├── permissions.py   # 风险分级与角色权限策略
-├── builtin/         # 默认工具（每个文件一个或多个 Tool 子类）
+├── permissions.py   # 三态格序权限引擎 + 单调守卫 + 命令前缀收窄
+├── sandbox.py       # 跨平台 OS 沙盒探测与 Fail-Closed 降级管理
+├── truncation.py    # 首尾截断 + Spill 落盘与 7 天定时清理
+├── loop_guard.py    # 轻量级死循环保护（[3, 5, 8] 渐进提醒与硬拦截）
+├── builtin/         # 默认内置工具（read/write/edit/glob/grep/shell/jobs/web_fetch/todo/ask_user）
 └── mcp/             # MCP 客户端适配
 ```
 
-### 3.2 用户扩展（不随仓库发布）
+### 3.2 用户扩展与运行时数据（不随仓库发布）
 ```text
 %APPDATA%\DesktopAgent\
 ├── tools/        # 用户自定义 Python 工具（*.py，以下划线开头的文件忽略）
 ├── skills/       # Skills 规范文件（预留）
+├── tool-output/  # 超长工具输出 Spill 落盘目录（定时清理，默认保留 7 天）
 └── mcp.json      # MCP Server 配置
 ```
 
@@ -71,15 +78,31 @@ backend/src/tools/
 
 ## 4. 默认内置工具清单
 
-| 工具名 | 作用 | 风险等级 | 说明 |
-| :--- | :--- | :---: | :--- |
-| `fs_read` | 读取文本文件 / 列出目录 | `safe` | 默认限制在工作区内；单次最多返回 20,000 字符，超出截断并提示 |
-| `code_search` | 在目录下按关键字搜索文本 | `safe` | 自动跳过 `.git`、`node_modules`、`dist` 等目录；最多 100 条匹配 |
-| `web_fetch` | 抓取网页正文 | `safe` | 仅 `http/https`，超时与大小受限，禁止访问本机与内网地址 |
-| `fs_write` | 创建 / 覆盖 / 追加文本文件 | `confirm` | 仅限工作区内；确认卡片展示目标路径与内容摘要（覆盖时展示 diff） |
-| `shell_exec` | 执行终端命令 | `dangerous` | 工作目录为工作区；强制二次确认并展示完整命令；超时强杀；输出截断 |
+> 对齐主流 Coding Agent 命名习惯（OpenCode / DeepSeek Harness / Gemini CLI），使用短小、模型熟悉的 `snake_case` 命名。现有骨架中的 `fs_read`、`code_search` 将在代码迭代时平滑迁移为 `read`、`grep`。
 
-> 已落地：`fs_read`、`code_search`。其余工具随审批流一起交付，**未做审批流前不得上线 `confirm` / `dangerous` 级工具**。
+### 4.1 P0 核心工具（必做，随主流程交付）
+
+| 分类 | 工具名 | 核心能力 | 关键参数 | 默认权限策略 |
+| :--- | :--- | :--- | :--- | :--- |
+| **文件读取** | `read` | 读取文本文件（支持 `offset`/`limit` 分页，用于翻阅截断落盘文件）或列出目录；支持图片/PDF 基础读取 | `path`, `offset?`, `limit?` | 工作区内 `allow`；外部目录 `ask`；敏感路径 `deny` |
+| **文件搜索** | `glob` | 按通配符模式快速查找工作区文件，自动跳过 `.git`、`node_modules`、`dist` 等目录 | `pattern`, `path?` | 工作区内 `allow`；外部目录 `ask` |
+| **内容搜索** | `grep` | 基于 Ripgrep（不可用时降级 Python 正则）全文搜索，支持文件过滤与上下文行 | `pattern`, `path?`, `include?` | 工作区内 `allow`；外部目录 `ask` |
+| **文件编辑** | `edit` | 精确字符串替换编辑（支持唯一匹配校验与 Diff 预览，避免整文件覆写出错） | `path`, `old_string`, `new_string`, `replace_all?` | `ask`（`.git/` 与敏感路径硬 `deny`） |
+| **文件写入** | `write` | 创建新文件或完整覆写文件（覆写时在审批卡片展示 Diff 摘要） | `path`, `content` | `ask`（`.git/` 与敏感路径硬 `deny`） |
+| **跨平台 Shell** | `shell` | 执行终端命令（Windows 自动适配 PowerShell/CMD，Unix 用 Bash）；**前台超时（默认 120s）自动转后台**返回 `job_id` 与输出文件路径 | `command`, `cwd?`, `timeout_ms?`, `background?` | `ask`（支持两级命令前缀收窄；不可分析命令禁止永久放行） |
+| **后台任务** | `job_output` | 读取后台 Shell 进程的标准输出/错误（支持分页与状态查询） | `job_id`, `offset?`, `limit?` | `allow` |
+| **后台任务** | `job_list` | 列出当前会话中运行中及已结束的后台任务 | 无 | `allow` |
+| **后台任务** | `job_kill` | 强制终止指定的后台 Shell 进程及其子进程树 | `job_id` | `allow`（仅限当前会话创建的任务） |
+| **网络抓取** | `web_fetch` | 抓取公网 `http/https` 网页正文并转为 Markdown（超时与大小受限） | `url`, `max_chars?` | `allow`（本机/回环/内网地址硬 `deny`） |
+
+### 4.2 P1 交互与规划工具（v0.3 后期交付）
+
+| 分类 | 工具名 | 核心能力 | 关键参数 | 默认权限策略 |
+| :--- | :--- | :--- | :--- | :--- |
+| **任务清单** | `todo_write` | 维护当前会话的结构化步骤清单（前端可渲染任务进度） | `todos[]` (`id`, `content`, `status`) | `allow` |
+| **人机交互** | `ask_user` | 需求不明确或需方案决策时，向用户发起结构化单选/多选/文本提问 | `question`, `options?`, `multi_select?` | `allow` |
+
+> **上线门禁**：未完成审批流与三态格序权限引擎前，不得上线 `edit`、`write`、`shell` 等写/执行类工具。
 
 ---
 
@@ -90,9 +113,9 @@ backend/src/tools/
 | `name` | 全局唯一，`snake_case` |
 | `description` | 面向模型的功能说明，需写清「何时该用、何时不该用」 |
 | `parameters` | JSON Schema（OpenAI function-calling 兼容） |
-| `risk_level` | `safe` / `confirm` / `dangerous` |
+| `risk_level` | `safe`（默认 `allow`）/ `confirm`（默认 `ask`）/ `dangerous`（默认 `ask`，高危样式） |
 | `source` | `builtin` / `local` / `mcp`，由加载器自动写入 |
-| `run(**kwargs)` | 异步执行入口，返回 `ToolResult(ok, output, error)`；不得抛出未处理异常 |
+| `run(**kwargs)` | 异步执行入口，返回 `ToolResult(ok, output, error, metadata)`；不得抛出未处理异常 |
 
 ### 5.1 本地扩展工具编写示例
 把如下文件放入 `%APPDATA%\DesktopAgent\tools\hello.py`，重新加载即生效：
@@ -129,48 +152,65 @@ class HelloTool(Tool):
 }
 ```
 - 仅支持本地 `stdio` 方式启动的 MCP Server。
-- MCP 工具的风险等级默认 `confirm`，可在配置里按 Server 覆盖；管理页显示该 Server 的连接状态与工具数。
+- MCP 工具的风险等级默认 `confirm`（即默认 `ask`），可在配置里按 Server 覆盖；管理页显示该 Server 的连接状态与工具数。
 - Server 启动失败或中途退出时标记为「已断开」，并支持手动重连。
 
 ---
 
-## 6. 工具调用流程（Agent 循环）
+## 6. 工具调用流程（Agent 循环与运行时策略）
 
-1. 对话请求到达 `/api/chat/stream`，后端按当前用户角色取出**已启用且有权限**的工具，导出 schema 随请求发给模型。
-2. 模型返回 `tool_call`：
-   - `safe`：自动执行；
-   - `confirm` / `dangerous`：通过 SSE 推送 `tool_approval` 事件，**挂起循环**等待前端 `POST /api/tools/approvals/{id}`（允许 / 拒绝），超时（默认 120 秒）视为拒绝。
-3. 工具执行结果（或拒绝/错误原因）作为 `tool` 消息回传模型，继续推理。
-4. 重复直至模型给出最终回答，或触发上限：**单轮对话最多 10 轮工具调用**、**单次工具执行超时 60 秒**（`shell_exec` 可配置）、**单次结果最大 20,000 字符**。
-5. 用户点击「停止」时，终止循环并强杀正在运行的工具进程。
+### 6.1 执行管线
+1. **请求装配（KV Cache 优先）**：对话请求到达 `/api/chat/stream`，后端按当前角色取出已启用工具的 schema 随请求发给模型。**任何运行时状态变更（如审批模式切换、工作区变更、工具启停）均以 Append-only 运行时上下文消息追加到对话流中，不修改 System Prompt 头部**，最大化复用厂商 KV Cache。
+2. **轻量级死循环保护（Loop Guard）**：模型返回 `tool_call` 后，对 `(tool_name, normalized_args_hash)` 进行连续重复计数（排除 `todo_write` 等记账工具；在 `ask_user` / `job_output` 后重置）：
+   - 连续重复达到 **3 次 / 5 次**：在 `tool_result` 尾部注入渐进提醒，引导模型更换思路；
+   - 达到 **8 次**：直接硬拦截并返回错误，防止模型无限循环烧光 Token。
+3. **权限与单调守卫评估**：按 `deny > ask > allow` 裁决。
+   - `deny`：直接向模型返回拒绝原因；
+   - `ask`：通过 SSE 推送 `tool_approval` 事件，挂起循环等待前端 `POST /api/tools/approvals/{id}`（允许 / 拒绝 / 按收窄规则不再询问），超时（默认 120 秒）视为拒绝；
+   - `allow`：直接进入执行。
+4. **沙盒执行与超时转后台**：`shell` 默认前台超时 **120 秒**，超时自动转入后台运行并返回 `job_id` 与落盘输出路径，引导模型通过 `job_output` / `job_kill` 管理，而非直接强杀或轮询。
+5. **大输出“首尾截断 + 落盘”（Spill Policy）**：
+   - 统一阈值：**`2,000` 行** 或 **`50 KiB`**（约 12k tokens）。
+   - 超限时保留**首部与尾部预览**，将完整输出写入 `%APPDATA%\DesktopAgent\tool-output\tool_<id>.txt`（后台定时清理，保留 **7 天**），并在返回给模型的消息中给出文件路径，提示使用 `read(offset, limit)` 或 `grep` 按需翻阅。
+6. **循环终止与停止**：重复直至模型给出最终回答，或触发单轮上限（默认最多 **20 轮**工具调用）。用户点击「停止」时立即终止循环并清理正在运行的子进程树。
 
 新增 SSE 事件：`tool_call`（开始调用）、`tool_approval`（等待审批）、`tool_result`（执行结束）。
 
 ---
 
-## 7. 风险分级、审批与权限
+## 7. 权限模型、沙盒策略与安全边界
 
-### 7.1 审批规则
-| 风险等级 | 行为 | 前端展示 |
+### 7.1 三态格序权限与单调守卫
+- **三态格序**：规则动作统一为 `deny` / `ask` / `allow`，多条规则合并时严格遵循 **`deny > ask > allow`**。
+- **规则层级**：`单调守卫 (不可覆盖) → 角色/管理员策略 → 项目级持久化规则 (fallback 仅消解 ask) → 工具默认风险等级`。
+- **单调守卫（Monotonic Guards）**：以下硬红线恒定返回 `deny`，任何插件、通配符 `*` 或用户“永久允许”均无法放行：
+  - 读写 `%APPDATA%\DesktopAgent\`（含 SQLite 数据库、密钥与日志）、系统关键目录、用户 `.ssh` 目录；
+  - 写入/修改工作区内的 **`.git/`** 目录（尤其是 `.git/hooks`），防止通过 Git Hook 提权；
+  - `web_fetch` 访问 `localhost`、回环地址（`127.0.0.0/8`、`::1`）与内网网段。
+
+### 7.2 多词命令两级前缀收窄
+- 在审批 `shell` 命令时，若用户选择「本次会话/项目不再询问」，系统对命令进行静态词法解析：
+  - 对 `git`、`docker`、`npm`、`pnpm`、`yarn`、`python`、`pip`、`pytest`、`cargo`、`kubectl` 等多词命令，**强制收窄为两级子命令前缀**（如 `git status`、`npm test`），避免批准一次即放行整个 `git` 或 `docker`。
+  - 遇到含 `eval`、反引号/子命令替换、重定向到外部路径或无法静态分析的命令时，**禁止保存“不再询问”**（仅允许单次放行或拒绝）。
+
+### 7.3 诚实沙盒降级（Fail-Closed）
+- 系统启动时探测当前平台的 OS 级沙盒能力（macOS Seatbelt / Linux `bwrap`+Landlock / Windows Restricted Token）：
+  - **`os-sandbox` 模式**：在工作区可写、`.git` 只读的沙盒内执行命令；若命中沙盒拒绝，可向用户展示拒绝原因并支持**二次审批提权重试**。
+  - **`approval-only` 降级模式（Fail-Closed）**：若当前环境无法启用 OS 级沙盒，**绝不静默裸跑**——显式标记为 `approval-only` 状态，强制所有写操作与 Shell 命令走人工审批流，并在界面状态栏诚实提示用户。
+
+### 7.4 审批展示与角色权限
+| 动作 / 风险 | 行为 | 前端展示 |
 | :--- | :--- | :--- |
-| `safe` | 自动执行 | 内联工具卡片（名称、参数摘要、耗时、结果摘要，可展开完整内容） |
-| `confirm` | 执行前确认 | 卡片内显示「允许 / 拒绝」；可选「本次对话内不再询问该工具」 |
-| `dangerous` | 强制二次确认 | 展示完整命令/参数，**每次调用都必须确认**，不提供「不再询问」 |
+| `allow`（`safe`） | 自动执行 | 内联工具卡片（名称、参数摘要、耗时、结果摘要，可展开完整内容） |
+| `ask`（`confirm`） | 执行前确认 | 卡片内显示「允许 / 拒绝」；支持按收窄前缀/路径「本次会话不再询问」 |
+| `ask`（`dangerous`） | 强制二次确认 | 红色色块展示完整命令/参数，不可分析命令**每次必须确认** |
 
-### 7.2 角色权限
 | 角色 | 可用工具 |
 | :--- | :--- |
-| `admin` / `vip` | 全部已启用工具（`confirm`、`dangerous` 仍需审批） |
-| `standard` / `video` | 仅 `safe` 工具 |
+| `admin` / `vip` | 全部已启用工具（`ask` 类仍需审批） |
+| `standard` / `video` | 仅 `safe`（只读）工具 |
 
-管理员可在管理页对单个工具设置「仅管理员可用」。
-
-### 7.3 运行时安全约束
-- **路径范围**：文件类工具默认只能访问当前工作区；访问工作区外路径一律升级为 `confirm`。
-- **敏感路径黑名单**：禁止读写 `%APPDATA%\DesktopAgent\`（含数据库与日志）、系统目录、用户 `.ssh` 目录。
-- **网络范围**：`web_fetch` 禁止访问 `localhost`、回环与内网网段。
-- **输出脱敏**：工具结果回传模型前，复用 `core/pii.py` 的脱敏能力（遵循 `ENABLE_PII_MASKING` 开关）。
-- **审计**：所有调用（含被拒绝的）写入 `tool_call_logs`。
+管理员可在管理页对单个工具设置「仅管理员可用」。所有工具输出回传模型前复用 `core/pii.py` 脱敏（遵循 `ENABLE_PII_MASKING` 开关），所有调用（含拒绝）写入 `tool_call_logs`。
 
 ---
 
@@ -179,12 +219,12 @@ class HelloTool(Tool):
 遵循 [ui-design-rules.md](../.agent/rules/ui-design-rules.md)：无细线边框、纯色块、主题适配、紧凑表格、列表超过 10 行分页。
 
 ### 8.1 对话内联工具卡片
-- 嵌入助手消息流，按时间顺序与文本交替出现；状态：`执行中`（转圈）/ `成功` / `失败` / `等待确认` / `已拒绝`。
-- 默认折叠，仅显示「图标 + 工具名 + 关键参数 + 耗时」；点击展开完整入参与结果。
-- 审批卡片使用醒目的纯色块按钮（允许 / 拒绝），`dangerous` 使用红色色块并展示完整命令。
+- 嵌入助手消息流，按时间顺序与文本交替出现；状态：`执行中`（转圈）/ `后台运行中` / `成功` / `失败` / `等待确认` / `已拒绝`。
+- 默认折叠，仅显示「图标 + 工具名 + 关键参数 + 耗时」；点击展开完整入参、截断提示/落盘路径与结果。
+- 审批卡片使用醒目的纯色块按钮（允许 / 拒绝 / 按前缀不再询问），`dangerous` 使用红色色块并展示完整命令。
 
 ### 8.2 设置 → 工具管理页
-- **顶部**：搜索框 + 来源筛选（全部 / 内置 / 本地 / MCP）+ 风险筛选 + 紧凑图标按钮（重新加载、打开扩展目录）。
+- **顶部**：搜索框 + 来源筛选（全部 / 内置 / 本地 / MCP）+ 风险筛选 + **当前沙盒状态徽章**（`OS 沙盒` / `仅审批模式`）+ 紧凑图标按钮（重新加载、打开扩展目录）。
 - **工具表格**（无细线、悬浮柔和色块、每页 10 行）：
 
   | 列 | 内容 |
@@ -198,17 +238,19 @@ class HelloTool(Tool):
 
 - **MCP 子区块**：Server 列表（名称、状态、工具数、重连 / 启停），配置文件入口「打开 mcp.json」。
 - **加载错误**：本地文件或 MCP Server 加载失败时，在对应行展示红色状态与错误摘要。
-- **规则说明**：`!` 图标按钮弹出风险等级与角色权限说明（表格形式）。
+- **规则说明**：`!` 图标按钮弹出三态格序权限、单调守卫与沙盒降级说明（表格形式）。
 
 ---
 
 ## 9. 数据模型 (SQLite)
 
 - **`tool_settings`**：`name`（PK）、`enabled`（INTEGER）、`admin_only`（INTEGER）、`updated_at`。
-- **`tool_call_logs`**：`id`、`conversation_id`、`user_id`、`tool_name`、`source`、`risk_level`、`arguments_json`、`result_summary`、`status`（`success` / `error` / `denied` / `timeout`）、`approved_by_user`（INTEGER）、`duration_ms`、`created_at`。
+- **`tool_permission_rules`**：`id`、`scope`（`session` / `project`）、`scope_id`、`tool_name`、`pattern`（收窄后的路径或两级命令前缀）、`action`（`allow` / `deny`）、`created_at`。
+- **`tool_call_logs`**：`id`、`conversation_id`、`user_id`、`tool_name`、`source`、`risk_level`、`arguments_json`、`result_summary`、`spill_path`、`status`（`success` / `error` / `denied` / `timeout` / `loop_blocked`）、`approved_by_user`（INTEGER）、`duration_ms`、`created_at`。
 
 ### 9.1 容量上限
 - `tool_call_logs` 最大保留 **5,000 条**，超出按 `created_at` FIFO 清理。
+- `tool-output/` 落盘文件后台定时清理，默认保留 **7 天**。
 - 单个用户目录下本地扩展工具最多加载 **100** 个；MCP Server 最多 **20** 个。
 
 ---
@@ -217,18 +259,18 @@ class HelloTool(Tool):
 
 | 方法 | 路径 | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/tools` | 登录用户 | 返回当前角色可见的工具列表（含来源、风险、启停、加载错误） |
+| `GET` | `/api/tools` | 登录用户 | 返回当前角色可见的工具列表（含来源、风险、启停、加载错误、当前沙盒模式） |
 | `PUT` | `/api/tools/{name}` | 管理员 | 更新启用状态与「仅管理员」开关 |
 | `POST` | `/api/tools/reload` | 管理员 | 重新加载内置 / 本地 / MCP |
 | `POST` | `/api/tools/{name}/test` | 管理员 | 试运行 `safe` 工具 |
-| `POST` | `/api/tools/approvals/{id}` | 登录用户 | 提交审批结果（允许 / 拒绝 / 本次对话不再询问） |
+| `POST` | `/api/tools/approvals/{id}` | 登录用户 | 提交审批结果（允许 / 拒绝 / 按收窄规则不再询问） |
 | `GET` | `/api/tools/mcp` | 管理员 | MCP Server 列表与连接状态 |
 | `POST` | `/api/tools/mcp/{server}/reconnect` | 管理员 | 手动重连 |
 
 ---
 
 ## 11. 可观测性
-- 加载过程、覆盖事件、加载失败、MCP 连接与断开均写入 `backend.log`。
+- 加载过程、覆盖事件、加载失败、沙盒探测与降级状态、死循环拦截、MCP 连接与断开均写入 `backend.log`。
 - 工具调用审计可在「设置 → 工具管理 → 调用记录」中分页查看（每页 20 条）。
 
 ---
@@ -237,10 +279,10 @@ class HelloTool(Tool):
 
 | 阶段 | 交付内容 | 状态 |
 | :--- | :--- | :---: |
-| **M1 骨架** | `base` / `registry` / `loader` / `permissions` + 内置 `fs_read`、`code_search` | 已完成 |
-| **M2 调用循环** | `/api/chat/stream` 接入 tool-calling 循环、SSE 事件、对话内联工具卡片、停止即终止 | 待开发 |
-| **M3 审批与写操作** | 审批流（`tool_approval`）、`fs_write`、`shell_exec`、路径范围与黑名单、`tool_call_logs` | 待开发 |
-| **M4 管理页** | 设置 → 工具管理页、`tool_settings`、重新加载、试运行、调用记录 | 待开发 |
+| **M1 骨架** | `base` / `registry` / `loader` / `permissions` 骨架（旧 `fs_read`、`code_search` 后续迁移） | 已完成 |
+| **M2 策略与循环** | 三态格序权限 + 单调守卫、`truncation`（首尾截断+落盘）、`loop_guard`（`[3,5,8]`）、Append-only 运行时上下文、`/api/chat/stream` 工具循环与内联卡片 | 待开发 |
+| **M3 P0 工具与审批** | 迁移/实现 `read`/`glob`/`grep`/`edit`/`write`/`shell`（超时转后台）/`job_*`/`web_fetch`、两级前缀收窄审批、诚实沙盒降级、`tool_call_logs` | 待开发 |
+| **M4 P1 工具与管理页** | `todo_write`、`ask_user`、设置 → 工具管理页、`tool_settings`、重新加载、试运行、调用记录 | 待开发 |
 | **M5 MCP** | `mcp.json` 解析、stdio 客户端、工具映射、连接状态与重连 | 待开发 |
 | **M6 Skills** | `skills/` 规范与加载、在对话中按任务推荐 | 待规划 |
 
@@ -248,8 +290,9 @@ class HelloTool(Tool):
 
 ## 13. 验收标准
 
-- [ ] **工具加载**：内置、本地扩展、MCP 三类工具均能被发现；同名按后者覆盖；单个来源加载失败不影响其他工具与服务启动，并在管理页可见错误。
-- [ ] **调用循环**：模型可连续调用多个工具并基于结果继续回答；触发 10 轮、60 秒、20,000 字符任一上限时能安全终止并向模型说明原因；点击停止可立即终止并清理子进程。
-- [ ] **审批与权限**：`confirm` / `dangerous` 工具未经用户允许绝不执行，超时视为拒绝；`standard` / `video` 角色无法调用非 `safe` 工具；工作区外路径与敏感路径被拦截。
-- [ ] **管理页**：可按来源与风险筛选、逐项启停并持久化、重新加载、试运行；列表无细线、超过 10 行自动分页。
-- [ ] **审计与容量**：所有调用（含拒绝）均有记录，日志超过 5,000 条按 FIFO 清理。
+- [ ] **工具集与加载**：10 个 P0 工具 + 2 个 P1 工具均按规范工作；内置、本地扩展、MCP 同名后者覆盖；单个来源加载失败不影响其他工具启动。
+- [ ] **权限与单调守卫**：`deny > ask > allow` 严格生效；敏感路径、`.git/` 写入与 SSRF 内网请求不可被任何规则或通配符绕过；多词命令“不再询问”正确收窄为两级前缀，不可分析命令禁止保存。
+- [ ] **诚实沙盒降级**：无法启用 OS 沙盒时显式进入 `approval-only` 并在 UI 提示，绝不静默裸跑。
+- [ ] **截断与落盘**：工具输出超过 2,000 行或 50 KiB 时保留首尾并将完整文件落盘至 `tool-output/`，模型可通过 `read(offset, limit)` 翻阅完整内容；7 天自动清理。
+- [ ] **KV Cache 与死循环保护**：运行时状态变更采用追加消息，不破坏 System Prompt 前缀；相同工具+参数连续重复 3/5 次注入提醒，第 8 次硬拦截。
+- [ ] **管理页与审计**：支持筛选、启停、重载、试运行与分页；所有调用（含拒绝与死循环拦截）写入 `tool_call_logs`，超 5,000 条 FIFO 清理。

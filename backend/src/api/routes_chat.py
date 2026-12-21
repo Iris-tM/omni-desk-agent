@@ -20,6 +20,18 @@ from src.apps.ai_gateway import (
 from src.core.auth import get_current_user
 from src.core.pii import PIISanitizer
 from src.storage.database import get_db, utc_now
+from src.tools.base import ToolContext
+from src.tools.loader import load_all_tools
+from src.tools.loop_guard import LoopGuard
+from src.tools.permissions import (
+    PermissionAction,
+    evaluate_permission,
+    get_approval_manager,
+    is_tool_allowed,
+)
+from src.tools.registry import get_registry
+from src.tools.sandbox import detect_sandbox_status
+from src.tools.truncation import truncate_and_spill
 
 router = APIRouter(tags=["conversations & chat"])
 
@@ -40,6 +52,22 @@ class ChatStreamRequest(BaseModel):
     message: str
     images: list[str] = []
     project_path: str | None = None
+
+
+def _build_agent_system_prompt(project_path: str | None) -> str:
+    base_prompt = (
+        "你是一个运行在用户本地电脑上的桌面端 AI Agent。\n"
+        "你默认配备了本地工具集：文件与代码工具（read / write / edit / glob / grep）、"
+        "跨平台终端与后台任务工具（shell / job_output / job_list / job_kill）、"
+        "网页抓取工具（web_fetch）以及规划交互工具（todo_write / ask_user）。\n"
+        "当用户请求涉及查看文件、搜索代码、修改文件、运行命令、排查错误或获取网页信息时，"
+        "请优先主动调用对应内置工具获取真实结果后再作答，切勿凭空编造。\n"
+        "当用户要求创建或写入文件而目标文件已存在时，不要擅自跳过操作，请直接调用 write（由系统审批卡片向用户确认是否覆盖）或明确询问用户是否覆盖。"
+    )
+    project_ctx = _build_project_context(project_path)
+    if project_ctx:
+        return f"{base_prompt}\n\n{project_ctx}"
+    return base_prompt
 
 
 def _build_project_context(project_path: str | None) -> str | None:
@@ -301,7 +329,19 @@ async def get_messages(
             "SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC",
             (conv_id,),
         ) as mcur:
-            return [dict(r) for r in await mcur.fetchall()]
+            out: list[dict[str, Any]] = []
+            for r in await mcur.fetchall():
+                item = dict(r)
+                raw_steps = item.get("tool_steps")
+                if isinstance(raw_steps, str) and raw_steps:
+                    try:
+                        item["tool_steps"] = json.loads(raw_steps)
+                    except json.JSONDecodeError:
+                        item["tool_steps"] = []
+                else:
+                    item["tool_steps"] = None
+                out.append(item)
+            return out
     finally:
         await db.close()
 
@@ -416,10 +456,8 @@ async def chat_stream(
                 multimodal_parts.append({"type": "image_url", "image_url": {"url": img_url}})
             history[-1] = {"role": "user", "content": multimodal_parts}
 
-        # 若会话绑定了本地项目文件夹，注入目录上下文供模型直接感知
-        project_ctx = _build_project_context(body.project_path)
-        if project_ctx:
-            history.insert(0, {"role": "system", "content": project_ctx})
+        # 始终注入稳定的桌面 Agent 系统提示词（保护 KV Cache 前缀），若绑定项目文件夹则一并附带目录上下文
+        history.insert(0, {"role": "system", "content": _build_agent_system_prompt(body.project_path)})
     finally:
         await db.close()
 
@@ -443,39 +481,253 @@ async def chat_stream(
         pii = PIISanitizer()
         safe_history = pii.mask_messages(history)
 
-        async for evt, payload in stream_chat_with_failover(
-            user=user,
-            model_row=model_dict,
-            provider_row=provider_dict,
-            messages=safe_history,
-        ):
-            if evt in ("delta", "thinking") and ttft_ms == 0:
-                ttft_ms = int((time.perf_counter() - start) * 1000)
-            if evt == "delta":
-                delta_txt = pii.unmask_text(payload.get("delta", ""))
-                payload = {**payload, "delta": delta_txt}
-                full_content.append(delta_txt)
-            elif evt == "thinking":
-                think_txt = pii.unmask_text(payload.get("delta", ""))
-                payload = {**payload, "delta": think_txt}
-                full_thinking.append(think_txt)
-            elif evt == "usage":
-                input_tokens = payload.get("input_tokens", input_tokens)
-                output_tokens = payload.get("output_tokens", output_tokens)
-                cache_hit_tokens = payload.get("cache_hit_tokens", cache_hit_tokens)
-            elif evt == "error":
-                err_msg = str(payload.get("message", ""))
-                if (
-                    "429" in err_msg
-                    or "频率超限" in err_msg
-                    or "额度不足" in err_msg
-                    or "rate limit" in err_msg.lower()
-                ):
-                    status_code = 429
-                else:
-                    status_code = 502
-            if evt != "done":
-                yield _sse(evt, payload)
+        registry = get_registry()
+        if not registry.list_all():
+            load_all_tools()
+        sandbox_status = detect_sandbox_status()
+        allowed_tools = [t for t in registry.list_enabled() if is_tool_allowed(user["role"], t)]
+        tool_schemas = [t.to_function_schema() for t in allowed_tools] or None
+        tool_ctx = ToolContext(
+            conversation_id=body.conversation_id,
+            user_id=user["id"],
+            role=user["role"],
+            workspace_root=Path(body.project_path).resolve() if body.project_path else None,
+            sandbox_mode=sandbox_status.mode,
+        )
+        loop_guard = LoopGuard()
+        approval_mgr = get_approval_manager()
+        recorded_tool_steps: list[dict[str, Any]] = []
+        max_rounds = 20
+
+        for _round in range(max_rounds):
+            round_content: list[str] = []
+            round_tool_calls: list[dict[str, Any]] = []
+            had_error = False
+
+            async for evt, payload in stream_chat_with_failover(
+                user=user,
+                model_row=model_dict,
+                provider_row=provider_dict,
+                messages=safe_history,
+                tools=tool_schemas,
+            ):
+                if evt in ("delta", "thinking") and ttft_ms == 0:
+                    ttft_ms = int((time.perf_counter() - start) * 1000)
+                if evt == "delta":
+                    delta_txt = pii.unmask_text(payload.get("delta", ""))
+                    payload = {**payload, "delta": delta_txt}
+                    full_content.append(delta_txt)
+                    round_content.append(delta_txt)
+                    yield _sse(evt, payload)
+                elif evt == "thinking":
+                    think_txt = pii.unmask_text(payload.get("delta", ""))
+                    payload = {**payload, "delta": think_txt}
+                    full_thinking.append(think_txt)
+                    yield _sse(evt, payload)
+                elif evt == "tool_calls":
+                    round_tool_calls = payload.get("tool_calls") or []
+                elif evt == "usage":
+                    input_tokens += payload.get("input_tokens", 0)
+                    output_tokens += payload.get("output_tokens", 0)
+                    cache_hit_tokens += payload.get("cache_hit_tokens", 0)
+                elif evt == "error":
+                    had_error = True
+                    err_msg = str(payload.get("message", ""))
+                    if (
+                        "429" in err_msg
+                        or "频率超限" in err_msg
+                        or "额度不足" in err_msg
+                        or "rate limit" in err_msg.lower()
+                    ):
+                        status_code = 429
+                    else:
+                        status_code = 502
+                    yield _sse(evt, payload)
+
+            if had_error or not round_tool_calls:
+                break
+
+            # Append-only：将本轮 assistant tool_calls 追加到历史，不修改 System Prompt 头部
+            safe_history.append(
+                {
+                    "role": "assistant",
+                    "content": "".join(round_content) or None,
+                    "tool_calls": round_tool_calls,
+                }
+            )
+
+            for tc in round_tool_calls:
+                tc_id = tc.get("id") or f"call_{uuid.uuid4().hex[:8]}"
+                fn = tc.get("function") or {}
+                t_name = fn.get("name") or ""
+                raw_args = fn.get("arguments") or "{}"
+                try:
+                    t_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                except json.JSONDecodeError:
+                    t_args = {}
+
+                tool = registry.get(t_name)
+                if tool is None:
+                    err_txt = f"工具 `{t_name}` 未注册或已禁用。"
+                    yield _sse("tool_result", {"tool_call_id": tc_id, "tool_name": t_name, "ok": False, "status": "error", "output": err_txt, "duration_ms": 0})
+                    safe_history.append({"role": "tool", "tool_call_id": tc_id, "content": err_txt})
+                    continue
+
+                # 1. 轻量级死循环保护
+                loop_res = loop_guard.check(t_name, t_args)
+                if loop_res.blocked:
+                    yield _sse("tool_result", {"tool_call_id": tc_id, "tool_name": t_name, "ok": False, "status": "loop_blocked", "output": loop_res.reminder or "死循环拦截", "duration_ms": 0})
+                    safe_history.append({"role": "tool", "tool_call_id": tc_id, "content": loop_res.reminder or "死循环拦截"})
+                    continue
+
+                # 2. 三态格序权限与单调守卫评估
+                decision = evaluate_permission(
+                    tool=tool,
+                    arguments=t_args,
+                    context=tool_ctx,
+                    session_allow_rules=approval_mgr.get_session_rules(body.conversation_id),
+                )
+                if decision.action == PermissionAction.DENY:
+                    deny_msg = f"权限拒绝：{decision.reason}"
+                    recorded_tool_steps.append(
+                        {"id": tc_id, "toolName": t_name, "arguments": t_args, "status": "denied", "output": deny_msg, "durationMs": 0}
+                    )
+                    yield _sse("tool_result", {"tool_call_id": tc_id, "tool_name": t_name, "ok": False, "status": "denied", "output": deny_msg, "duration_ms": 0})
+                    safe_history.append({"role": "tool", "tool_call_id": tc_id, "content": deny_msg})
+                    continue
+
+                if decision.action == PermissionAction.ASK:
+                    pending = approval_mgr.create(
+                        conversation_id=body.conversation_id,
+                        tool_name=t_name,
+                        arguments=t_args,
+                        risk_level=tool.risk_level.value,
+                        reason=decision.reason,
+                        suggested_pattern=decision.suggested_pattern,
+                    )
+                    yield _sse(
+                        "tool_approval",
+                        {
+                            "approval_id": pending.approval_id,
+                            "tool_call_id": tc_id,
+                            "tool_name": t_name,
+                            "arguments": t_args,
+                            "risk_level": tool.risk_level.value,
+                            "reason": decision.reason,
+                            "suggested_pattern": decision.suggested_pattern,
+                            "sandbox_mode": sandbox_status.mode,
+                        },
+                    )
+                    approved, _remember, feedback = await approval_mgr.wait(pending, timeout=120.0)
+                    if not approved:
+                        deny_msg = (
+                            f"用户要求修改本次操作：{feedback}"
+                            if feedback
+                            else "用户拒绝了本次工具调用（或审批超时）。"
+                        )
+                        yield _sse("tool_result", {"tool_call_id": tc_id, "tool_name": t_name, "ok": False, "status": "denied", "output": deny_msg, "duration_ms": 0})
+                        safe_history.append({"role": "tool", "tool_call_id": tc_id, "content": deny_msg})
+                        continue
+
+                # 2.5 模型主动向用户发起带自定义选项的交互（ask_user 挂起等待用户点击选项）
+                if t_name == "ask_user":
+                    q_text = str(t_args.get("question") or "").strip()
+                    q_options = [str(o) for o in (t_args.get("options") or []) if str(o).strip()]
+                    pending = approval_mgr.create(
+                        conversation_id=body.conversation_id,
+                        tool_name=t_name,
+                        arguments=t_args,
+                        risk_level="safe",
+                        reason=q_text,
+                        suggested_pattern=None,
+                    )
+                    yield _sse(
+                        "tool_approval",
+                        {
+                            "approval_id": pending.approval_id,
+                            "tool_call_id": tc_id,
+                            "tool_name": t_name,
+                            "arguments": t_args,
+                            "risk_level": "safe",
+                            "reason": q_text,
+                            "suggested_pattern": None,
+                            "sandbox_mode": sandbox_status.mode,
+                            "kind": "question",
+                            "question": q_text,
+                            "options": q_options,
+                        },
+                    )
+                    approved, _remember, feedback = await approval_mgr.wait(pending, timeout=180.0)
+                    ans_text = (
+                        f"用户选择了：{feedback}"
+                        if approved and feedback
+                        else (f"用户补充意见：{feedback}" if feedback else "用户取消了选择（或超时）。")
+                    )
+                    recorded_tool_steps.append(
+                        {"id": tc_id, "toolName": t_name, "arguments": t_args, "status": "success" if approved else "denied", "output": ans_text, "durationMs": 0}
+                    )
+                    yield _sse(
+                        "tool_result",
+                        {
+                            "tool_call_id": tc_id,
+                            "tool_name": t_name,
+                            "ok": approved,
+                            "status": "success" if approved else "denied",
+                            "output": ans_text,
+                            "duration_ms": 0,
+                        },
+                    )
+                    safe_history.append({"role": "tool", "tool_call_id": tc_id, "content": pii.mask_text(ans_text)})
+                    continue
+
+                # 3. 执行工具
+                yield _sse("tool_call", {"tool_call_id": tc_id, "tool_name": t_name, "arguments": t_args, "risk_level": tool.risk_level.value})
+                t0 = time.perf_counter()
+                try:
+                    res = await tool.run(context=tool_ctx, **t_args)
+                except Exception as exc:
+                    from src.tools.base import ToolResult
+                    res = ToolResult(False, error=f"工具执行异常：{exc}")
+                dur_ms = int((time.perf_counter() - t0) * 1000)
+
+                raw_out = res.output if res.ok else (res.error or res.output or "执行失败")
+                # 4. 大输出首尾截断 + 落盘
+                trunc = truncate_and_spill(raw_out, tool_name=t_name)
+                final_out = trunc.text
+                if loop_res.reminder:
+                    final_out += loop_res.reminder
+
+                yield _sse(
+                    "tool_result",
+                    {
+                        "tool_call_id": tc_id,
+                        "tool_name": t_name,
+                        "ok": res.ok,
+                        "status": "success" if res.ok else "error",
+                        "output": final_out[:2000],
+                        "truncated": trunc.truncated,
+                        "spill_path": trunc.spill_path,
+                        "duration_ms": dur_ms,
+                    },
+                )
+                recorded_tool_steps.append(
+                    {
+                        "id": tc_id,
+                        "toolName": t_name,
+                        "arguments": t_args,
+                        "status": "success" if res.ok else "error",
+                        "output": final_out[:2000],
+                        "durationMs": dur_ms,
+                        "spillPath": trunc.spill_path,
+                    }
+                )
+                safe_history.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": pii.mask_text(final_out),
+                    }
+                )
 
         latency_ms = int((time.perf_counter() - start) * 1000)
         content_text = pii.unmask_text("".join(full_content))
@@ -525,22 +777,23 @@ async def chat_stream(
             response_payload={"content": content_text, "thinking": thinking_text},
         )
 
-        # 流结束后保存助手回复（即使中途停止也保留已生成内容）
-        if content_text or thinking_text:
+        # 流结束后保存助手回复（即使中途停止也保留已生成内容与工具调用步骤）
+        if content_text or thinking_text or recorded_tool_steps:
             save_db = await get_db()
             try:
                 await save_db.execute(
                     """
                     INSERT INTO messages (
-                        id, conversation_id, role, content, thinking,
+                        id, conversation_id, role, content, thinking, tool_steps,
                         model_id, input_tokens, output_tokens, created_at
-                    ) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(uuid.uuid4()),
                         body.conversation_id,
                         content_text,
                         thinking_text,
+                        json.dumps(recorded_tool_steps, ensure_ascii=False) if recorded_tool_steps else None,
                         model_dict["model_id"],
                         input_tokens,
                         output_tokens,
