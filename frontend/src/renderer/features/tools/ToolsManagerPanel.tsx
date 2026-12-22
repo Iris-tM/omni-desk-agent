@@ -1,6 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { RefreshCw, Search, Shield } from 'lucide-react';
-import { listTools, reloadTools, updateToolEnabled, type ToolInfo } from '../../services/api';
+import { FolderOpen, Plus, RefreshCw, Search, Shield, X } from 'lucide-react';
+import {
+  createLocalTool,
+  listTools,
+  openToolsFolder,
+  reloadTools,
+  updateToolEnabled,
+  type ToolInfo,
+} from '../../services/api';
 import type { Lang } from '../../stores/i18n';
 
 interface ToolsManagerPanelProps {
@@ -18,6 +25,15 @@ export const ToolsManagerPanel: React.FC<ToolsManagerPanelProps> = ({ lang }) =>
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'builtin' | 'local' | 'mcp'>('all');
   const [page, setPage] = useState(1);
+
+  const [addOpen, setAddOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newDesc, setNewDesc] = useState('');
+  const [newRisk, setNewRisk] = useState<'safe' | 'confirm' | 'dangerous'>('safe');
+  const [newDeferred, setNewDeferred] = useState(true);
+  const [newCode, setNewCode] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createErr, setCreateErr] = useState<string | null>(null);
 
   const fetchList = async () => {
     setLoading(true);
@@ -72,6 +88,41 @@ export const ToolsManagerPanel: React.FC<ToolsManagerPanelProps> = ({ lang }) =>
     }
   };
 
+  const handleOpenFolder = async () => {
+    try {
+      await openToolsFolder();
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleCreateTool = async () => {
+    setCreateErr(null);
+    if (!newName.trim()) {
+      setCreateErr(lang === 'zh' ? '请填写工具名称（如 my_tool）' : 'Tool name is required');
+      return;
+    }
+    setCreating(true);
+    try {
+      await createLocalTool({
+        name: newName.trim(),
+        description: newDesc.trim(),
+        risk_level: newRisk,
+        deferred: newDeferred,
+        code: newCode,
+      });
+      setNewName('');
+      setNewDesc('');
+      setNewCode('');
+      setAddOpen(false);
+      await fetchList();
+    } catch (err) {
+      setCreateErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const riskBadge = (risk: ToolInfo['risk_level']) => {
     const cfg =
       risk === 'safe'
@@ -114,22 +165,192 @@ export const ToolsManagerPanel: React.FC<ToolsManagerPanelProps> = ({ lang }) =>
           </div>
         </div>
 
-        <button
-          type="button"
-          className="icon-btn"
-          title={lang === 'zh' ? '重新加载工具' : 'Reload tools'}
-          disabled={reloading}
-          onClick={() => void handleReload()}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={lang === 'zh' ? '添加本地工具' : 'Add local tool'}
+            onClick={() => {
+              setCreateErr(null);
+              setAddOpen((v) => !v);
+            }}
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 8,
+              background: addOpen ? 'var(--accent)' : 'var(--surface-hover)',
+              color: addOpen ? 'var(--accent-ink)' : 'var(--ink-primary)',
+            }}
+          >
+            {addOpen ? <X size={14} /> : <Plus size={14} />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={lang === 'zh' ? '打开工具文件夹' : 'Open tools folder'}
+            onClick={() => void handleOpenFolder()}
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 8,
+              background: 'var(--surface-hover)',
+            }}
+          >
+            <FolderOpen size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={lang === 'zh' ? '重新加载工具' : 'Reload tools'}
+            disabled={reloading}
+            onClick={() => void handleReload()}
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 8,
+              background: 'var(--surface-hover)',
+            }}
+          >
+            <RefreshCw size={14} />
+          </button>
+        </div>
+      </div>
+
+      {/* 内联添加本地工具表单 */}
+      {addOpen && (
+        <div
           style={{
-            width: 30,
-            height: 30,
-            borderRadius: 8,
+            borderRadius: 12,
             background: 'var(--surface-hover)',
+            padding: 12,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
           }}
         >
-          <RefreshCw size={14} />
-        </button>
-      </div>
+          <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-primary)' }}>
+            {lang === 'zh' ? '新建本地扩展工具（自动生成 .py 并加载）' : 'Create Local Tool (.py)'}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder={lang === 'zh' ? '工具名（snake_case，如 weather_query）' : 'Tool name (snake_case)'}
+              style={{
+                flex: 1,
+                height: 30,
+                padding: '0 10px',
+                borderRadius: 8,
+                border: 'none',
+                outline: 'none',
+                background: 'var(--surface-code)',
+                color: 'var(--ink-primary)',
+                fontSize: 12.5,
+              }}
+            />
+            <div style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 8, background: 'var(--surface-code)' }}>
+              {(['safe', 'confirm', 'dangerous'] as const).map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => setNewRisk(lvl)}
+                  style={{
+                    padding: '3px 8px',
+                    borderRadius: 6,
+                    border: 'none',
+                    fontSize: 11.5,
+                    cursor: 'pointer',
+                    background: newRisk === lvl ? 'var(--accent)' : 'transparent',
+                    color: newRisk === lvl ? 'var(--accent-ink)' : 'var(--ink-secondary)',
+                  }}
+                >
+                  {lvl}
+                </button>
+              ))}
+            </div>
+          </div>
+          <input
+            value={newDesc}
+            onChange={(e) => setNewDesc(e.target.value)}
+            placeholder={lang === 'zh' ? '工具用途描述（供模型判断何时调用）' : 'Description for the model'}
+            style={{
+              width: '100%',
+              height: 30,
+              padding: '0 10px',
+              borderRadius: 8,
+              border: 'none',
+              outline: 'none',
+              background: 'var(--surface-code)',
+              color: 'var(--ink-primary)',
+              fontSize: 12.5,
+            }}
+          />
+          <textarea
+            value={newCode}
+            onChange={(e) => setNewCode(e.target.value)}
+            rows={4}
+            placeholder={
+              lang === 'zh'
+                ? '可选：粘贴完整 Python Tool 类代码；留空将自动生成标准模板文件'
+                : 'Optional: paste full Python Tool class code (leave blank for boilerplate)'
+            }
+            style={{
+              width: '100%',
+              padding: '8px 10px',
+              borderRadius: 8,
+              border: 'none',
+              outline: 'none',
+              background: 'var(--surface-code)',
+              color: 'var(--ink-primary)',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+              fontSize: 12,
+              resize: 'vertical',
+            }}
+          />
+          {createErr && <div style={{ fontSize: 12, color: '#d94848' }}>{createErr}</div>}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => setNewDeferred((v) => !v)}
+              style={{
+                padding: '4px 10px',
+                borderRadius: 7,
+                border: 'none',
+                fontSize: 12,
+                cursor: 'pointer',
+                background: 'var(--surface-active)',
+                color: 'var(--ink-primary)',
+              }}
+            >
+              {newDeferred
+                ? lang === 'zh'
+                  ? '加载模式：按需懒加载'
+                  : 'Mode: Deferred'
+                : lang === 'zh'
+                  ? '加载模式：常驻核心'
+                  : 'Mode: Eager'}
+            </button>
+            <button
+              type="button"
+              disabled={creating}
+              onClick={() => void handleCreateTool()}
+              style={{
+                padding: '5px 14px',
+                borderRadius: 8,
+                border: 'none',
+                fontSize: 12.5,
+                fontWeight: 500,
+                cursor: creating ? 'not-allowed' : 'pointer',
+                background: 'var(--accent)',
+                color: 'var(--accent-ink)',
+                opacity: creating ? 0.6 : 1,
+              }}
+            >
+              {creating ? (lang === 'zh' ? '创建中...' : 'Creating...') : lang === 'zh' ? '创建并加载' : 'Create & Load'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 搜索与来源筛选 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -222,6 +443,19 @@ export const ToolsManagerPanel: React.FC<ToolsManagerPanelProps> = ({ lang }) =>
                   <code style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--ink-primary)' }}>{tool.name}</code>
                   {riskBadge(tool.risk_level)}
                   <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{tool.source}</span>
+                  {tool.deferred && (
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        background: 'var(--surface-active)',
+                        color: 'var(--ink-secondary)',
+                      }}
+                    >
+                      {lang === 'zh' ? '懒加载' : 'deferred'}
+                    </span>
+                  )}
                 </div>
                 <div
                   style={{

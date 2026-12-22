@@ -465,6 +465,7 @@ export interface ToolInfo {
   description: string;
   source: string;
   risk_level: 'safe' | 'confirm' | 'dangerous';
+  deferred?: boolean;
   enabled: boolean;
 }
 
@@ -506,6 +507,45 @@ export async function reloadTools(): Promise<void> {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+}
+
+export async function openToolsFolder(): Promise<string> {
+  const token = getToken();
+  const resp = await fetch(`${API_BASE}/api/tools/open-folder`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = (await resp.json()) as { path: string };
+  return data.path;
+}
+
+export async function createLocalTool(payload: {
+  name: string;
+  description: string;
+  risk_level: 'safe' | 'confirm' | 'dangerous';
+  deferred: boolean;
+  code?: string;
+}): Promise<void> {
+  const token = getToken();
+  const resp = await fetch(`${API_BASE}/api/tools/local`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    let detail = `HTTP ${resp.status}`;
+    try {
+      const err = await resp.json();
+      if (err?.detail) detail = String(err.detail);
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
 }
 
 export async function resolveToolApproval(

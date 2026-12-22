@@ -31,8 +31,44 @@ class ToolRegistry:
     def list_enabled(self) -> list[Tool]:
         return [t for n, t in self._tools.items() if n not in self._disabled]
 
-    def export_schemas(self) -> list[dict[str, Any]]:
-        return [t.to_function_schema() for t in self.list_enabled()]
+    def list_for_session(self, active_deferred: set[str] | None = None) -> list[Tool]:
+        """仅返回常驻核心工具（deferred=False）以及当前会话已按需激活的懒加载工具。"""
+        active = active_deferred or set()
+        return [
+            t
+            for t in self.list_enabled()
+            if not t.deferred or t.name in active
+        ]
+
+    def search_deferred(self, query: str, limit: int = 8) -> list[Tool]:
+        """按名称、标签与描述关键词检索懒加载工具。"""
+        tokens = [tok.strip().lower() for tok in query.replace(",", " ").split() if tok.strip()]
+        candidates = [t for t in self.list_enabled() if t.deferred]
+        if not tokens:
+            return candidates[:limit]
+
+        scored: list[tuple[int, Tool]] = []
+        for tool in candidates:
+            name_l = tool.name.lower()
+            desc_l = tool.description.lower()
+            tags_l = " ".join(tool.tags).lower()
+            score = 0
+            for tok in tokens:
+                if tok == name_l:
+                    score += 10
+                elif tok in name_l:
+                    score += 6
+                if tok in tags_l:
+                    score += 5
+                if tok in desc_l:
+                    score += 2
+            if score > 0:
+                scored.append((score, tool))
+        scored.sort(key=lambda item: (-item[0], item[1].name))
+        return [t for _, t in scored[:limit]]
+
+    def export_schemas(self, active_deferred: set[str] | None = None) -> list[dict[str, Any]]:
+        return [t.to_function_schema() for t in self.list_for_session(active_deferred)]
 
     def clear(self) -> None:
         self._tools.clear()

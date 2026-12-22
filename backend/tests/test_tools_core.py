@@ -25,22 +25,84 @@ def _isolate_appdata(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 def test_load_all_builtin_tools() -> None:
     registry = load_all_tools()
-    names = {t.name for t in registry.list_all()}
-    expected = {
+    all_names = {t.name for t in registry.list_all()}
+    eager_names = {t.name for t in registry.list_for_session()}
+
+    expected_eager = {
         "read",
         "glob",
         "grep",
         "edit",
         "write",
         "shell",
-        "job_output",
-        "job_list",
-        "job_kill",
         "web_fetch",
-        "todo_write",
         "ask_user",
+        "tool_search",
     }
-    assert expected.issubset(names)
+    expected_deferred = {
+        "pdf_read",
+        "excel_tool",
+        "docx_tool",
+        "image_tool",
+        "email_tool",
+        "clipboard",
+        "open_path",
+        "archive_tool",
+        "todo_write",
+    }
+    assert expected_eager.issubset(eager_names)
+    assert expected_deferred.isdisjoint(eager_names)
+    assert expected_deferred.issubset(all_names)
+    assert {"job_output", "job_list", "job_kill"}.isdisjoint(all_names)
+
+
+def test_deferred_tool_search_and_mounting() -> None:
+    registry = load_all_tools()
+    search_tool = registry.get("tool_search")
+    assert search_tool is not None
+
+    res = asyncio.run(search_tool.run(query="excel image email"))
+    assert res.ok is True
+    activated = set(res.metadata.get("activated_tools") or [])
+    assert {"excel_tool", "image_tool", "email_tool"}.issubset(activated)
+
+    session_names = {t.name for t in registry.list_for_session(activated)}
+    assert {"excel_tool", "image_tool", "email_tool"}.issubset(session_names)
+
+
+def test_excel_image_archive_tools(tmp_path: Path) -> None:
+    from PIL import Image
+
+    registry = load_all_tools()
+    ctx = ToolContext(conversation_id="c1", user_id="u1", role="admin", workspace_root=tmp_path)
+
+    excel_tool = registry.get("excel_tool")
+    image_tool = registry.get("image_tool")
+    archive_tool = registry.get("archive_tool")
+    assert excel_tool and image_tool and archive_tool
+
+    async def _run() -> None:
+        # Excel write + read
+        r_w = await excel_tool.run(context=ctx, action="write", path="data.xlsx", rows=[["Name", "Score"], ["Alice", 95]])
+        assert r_w.ok is True
+        r_r = await excel_tool.run(context=ctx, action="read", path="data.xlsx")
+        assert r_r.ok is True and "Alice" in r_r.output
+
+        # Image info + resize
+        img_path = tmp_path / "sample.png"
+        Image.new("RGB", (100, 80), color=(255, 0, 0)).save(img_path)
+        r_info = await image_tool.run(context=ctx, action="info", path="sample.png")
+        assert r_info.ok is True and "100 x 80" in r_info.output
+        r_res = await image_tool.run(context=ctx, action="resize", path="sample.png", output_path="small.png", width=50, height=40)
+        assert r_res.ok is True and (tmp_path / "small.png").exists()
+
+        # Archive pack + list
+        r_pack = await archive_tool.run(context=ctx, action="pack", path="small.png", dest="out.zip")
+        assert r_pack.ok is True
+        r_list = await archive_tool.run(context=ctx, action="list", path="out.zip")
+        assert r_list.ok is True and "small.png" in r_list.output
+
+    asyncio.run(_run())
 
 
 def test_permission_lattice_and_monotonic_guards(tmp_path: Path) -> None:

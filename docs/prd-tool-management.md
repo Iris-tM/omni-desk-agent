@@ -76,33 +76,37 @@ backend/src/tools/
 
 ---
 
-## 4. 默认内置工具清单
+## 4. 默认内置工具清单（分层懒加载架构）
 
-> 对齐主流 Coding Agent 命名习惯（OpenCode / DeepSeek Harness / Gemini CLI），使用短小、模型熟悉的 `snake_case` 命名。现有骨架中的 `fs_read`、`code_search` 将在代码迭代时平滑迁移为 `read`、`grep`。
+> 采用 **Eager（常驻核心）+ Deferred（按需懒加载）** 两层架构：每次对话默认仅向模型注入 **9 个常驻核心工具** 的 Schema，显著节省 Token 并提升工具选择准确率；其余办公、多媒体、桌面效率、本地扩展与 MCP 工具均归入懒加载层，模型调用 `tool_search(query)` 命中后自动将完整 Schema 动态挂载到当前会话。
 
-### 4.1 P0 核心工具（必做，随主流程交付）
-
-| 分类 | 工具名 | 核心能力 | 关键参数 | 默认权限策略 |
-| :--- | :--- | :--- | :--- | :--- |
-| **文件读取** | `read` | 读取文本文件（支持 `offset`/`limit` 分页，用于翻阅截断落盘文件）或列出目录；支持图片/PDF 基础读取 | `path`, `offset?`, `limit?` | 工作区内 `allow`；外部目录 `ask`；敏感路径 `deny` |
-| **文件搜索** | `glob` | 按通配符模式快速查找工作区文件，自动跳过 `.git`、`node_modules`、`dist` 等目录 | `pattern`, `path?` | 工作区内 `allow`；外部目录 `ask` |
-| **内容搜索** | `grep` | 基于 Ripgrep（不可用时降级 Python 正则）全文搜索，支持文件过滤与上下文行 | `pattern`, `path?`, `include?` | 工作区内 `allow`；外部目录 `ask` |
-| **文件编辑** | `edit` | 精确字符串替换编辑（支持唯一匹配校验与 Diff 预览，避免整文件覆写出错） | `path`, `old_string`, `new_string`, `replace_all?` | `ask`（`.git/` 与敏感路径硬 `deny`） |
-| **文件写入** | `write` | 创建新文件或完整覆写文件（覆写时在审批卡片展示 Diff 摘要） | `path`, `content` | `ask`（`.git/` 与敏感路径硬 `deny`） |
-| **跨平台 Shell** | `shell` | 执行终端命令（Windows 自动适配 PowerShell/CMD，Unix 用 Bash）；**前台超时（默认 120s）自动转后台**返回 `job_id` 与输出文件路径 | `command`, `cwd?`, `timeout_ms?`, `background?` | `ask`（支持两级命令前缀收窄；不可分析命令禁止永久放行） |
-| **后台任务** | `job_output` | 读取后台 Shell 进程的标准输出/错误（支持分页与状态查询） | `job_id`, `offset?`, `limit?` | `allow` |
-| **后台任务** | `job_list` | 列出当前会话中运行中及已结束的后台任务 | 无 | `allow` |
-| **后台任务** | `job_kill` | 强制终止指定的后台 Shell 进程及其子进程树 | `job_id` | `allow`（仅限当前会话创建的任务） |
-| **网络抓取** | `web_fetch` | 抓取公网 `http/https` 网页正文并转为 Markdown（超时与大小受限） | `url`, `max_chars?` | `allow`（本机/回环/内网地址硬 `deny`） |
-
-### 4.2 P1 交互与规划工具（v0.3 后期交付）
+### 4.1 常驻核心工具（Eager，9 个）
 
 | 分类 | 工具名 | 核心能力 | 关键参数 | 默认权限策略 |
 | :--- | :--- | :--- | :--- | :--- |
-| **任务清单** | `todo_write` | 维护当前会话的结构化步骤清单（前端可渲染任务进度） | `todos[]` (`id`, `content`, `status`) | `allow` |
-| **人机交互** | `ask_user` | 需求不明确或需方案决策时，向用户发起结构化单选/多选/文本提问 | `question`, `options?`, `multi_select?` | `allow` |
+| **文件读取** | `read` | 读取文本文件（支持 `offset`/`limit` 分页）或列出目录 | `path`, `offset?`, `limit?` | 工作区内 `allow`；外部 `ask`；敏感 `deny` |
+| **文件搜索** | `glob` | 按通配符模式快速查找工作区文件 | `pattern`, `path?` | 工作区内 `allow`；外部 `ask` |
+| **内容搜索** | `grep` | 基于 Ripgrep（降级 Python 正则）全文搜索 | `pattern`, `path?`, `include?` | 工作区内 `allow`；外部 `ask` |
+| **文件编辑** | `edit` | 精确字符串替换编辑 | `path`, `old_string`, `new_string`, `replace_all?` | `ask`（`.git/` 与敏感路径硬 `deny`） |
+| **文件写入** | `write` | 创建新文件或完整覆写文件 | `path`, `content` | `ask`（`.git/` 与敏感路径硬 `deny`） |
+| **跨平台 Shell** | `shell` | 统一执行终端命令与管理后台任务（`action: run / status / list / kill`），前台默认 120s 超时自动转后台 | `action?`, `command?`, `job_id?`, `cwd?`, `timeout_ms?`, `background?` | `run` 走 `ask`（两级前缀收窄）；`status`/`list`/`kill` 走 `allow` |
+| **网络抓取** | `web_fetch` | 抓取公网 `http/https` 网页正文并转纯文本（SSRF 防护，兼容 Fake-IP） | `url`, `max_chars?` | `allow`（内网/回环硬 `deny`） |
+| **人机交互** | `ask_user` | 挂起推理并在输入框上方弹出模型自定义选项卡片，等待用户点击选择 | `question`, `options?` | `allow` |
+| **懒加载检索** | `tool_search` | 按关键词检索所有未加载的内置/本地/MCP 工具，命中后自动挂载到当前会话 | `query` | `allow` |
 
-> **上线门禁**：未完成审批流与三态格序权限引擎前，不得上线 `edit`、`write`、`shell` 等写/执行类工具。
+### 4.2 按需懒加载工具（Deferred，9 个内置门类）
+
+| 门类 | 工具名 | 核心能力 | 默认权限策略 |
+| :--- | :--- | :--- | :--- |
+| **PDF 处理** | `pdf_read` | 按页码范围提取 PDF 文本、获取总页数与元信息 | 读 `safe`（工作区外 `ask`） |
+| **表格处理** | `excel_tool` | 读写 `.xlsx` / `.csv`（列出工作表、读取预览、写入/导出表格） | 读 `safe` / 写 `confirm` |
+| **Word 文档** | `docx_tool` | 读取 `.docx` 段落与表格，或按文本生成新 Word 文档 | 读 `safe` / 写 `confirm` |
+| **图片处理** | `image_tool` | 查看图片元信息（尺寸/格式）、缩放、裁剪、格式转换（PNG/JPG/WEBP） | 读 `safe` / 写 `confirm` |
+| **邮件发送/读取** | `email_tool` | 基于本地环境变量 SMTP/IMAP 配置发送邮件或查询最近收件箱摘要 | 读 `confirm` / 发送 `dangerous` |
+| **桌面剪贴板** | `clipboard` | 读取或写入系统剪贴板文本 | 读 `safe` / 写 `confirm` |
+| **系统打开** | `open_path` | 用系统默认程序打开指定文件、文件夹或公网 URL | `confirm` |
+| **压缩包处理** | `archive_tool` | 查看 `.zip` 目录、解压到工作区、打包目录为 `.zip` | 读 `safe` / 写 `confirm` |
+| **任务规划** | `todo_write` | 维护复杂多步任务的结构化待办清单 | `safe` |
 
 ---
 

@@ -578,15 +578,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       >
                         {copiedId === msg.id ? <Check size={12} /> : <Copy size={12} />}
                       </button>
-                      {!isStreaming && (
-                        <button
-                          className="icon-btn"
-                          title={lang === 'zh' ? '撤回并编辑' : 'Recall & Edit'}
-                          onClick={() => onRecallMessage(msg.id, cleanText || msg.content)}
-                        >
-                          <Pencil size={12} />
-                        </button>
-                      )}
+                      <button
+                        className="icon-btn"
+                        title={lang === 'zh' ? '撤回并编辑' : 'Recall & Edit'}
+                        onClick={() => onRecallMessage(msg.id, cleanText || msg.content)}
+                      >
+                        <Pencil size={12} />
+                      </button>
                     </div>
                   </div>
                 );

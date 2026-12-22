@@ -40,6 +40,8 @@ class Tool(ABC):
     parameters: dict[str, Any] = {"type": "object", "properties": {}}
     risk_level: RiskLevel = RiskLevel.SAFE
     source: str = "builtin"  # builtin / local / mcp
+    deferred: bool = False  # True 表示懒加载工具，需通过 tool_search 按需挂载
+    tags: tuple[str, ...] = ()  # 供 tool_search 检索的关键词标签
 
     @abstractmethod
     async def run(self, context: ToolContext | None = None, **kwargs: Any) -> ToolResult:

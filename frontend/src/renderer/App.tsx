@@ -798,6 +798,13 @@ export const App: React.FC = () => {
 
   const executeRecallMessage = async (msgId: string, content: string) => {
     if (!activeConv) return;
+    // 若正在思考/生成/等待审批，先中止当前流并关闭审批卡片
+    if (streamingMap[activeConv.id]) {
+      handleStopStreaming();
+    }
+    if (pendingApproval) {
+      setPendingApproval(null);
+    }
     const idx = activeConv.messages.findIndex((m) => m.id === msgId);
     if (idx === -1) return;
     setConversations((prev) =>

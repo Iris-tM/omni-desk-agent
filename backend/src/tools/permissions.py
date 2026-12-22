@@ -234,16 +234,27 @@ def evaluate_permission(
     session_rules = session_allow_rules or set()
 
     # 1. 单调守卫（不可被任何规则覆盖）
-    if tool.name in ("read", "write", "edit", "glob", "grep"):
-        raw_path = arguments.get("path")
-        if raw_path:
+    _FILE_READ_TOOLS = ("read", "glob", "grep", "pdf_read")
+    _FILE_WRITE_TOOLS = ("write", "edit")
+    _HYBRID_FILE_TOOLS = ("excel_tool", "docx_tool", "image_tool", "archive_tool")
+    _WRITE_ACTIONS = {"write", "create", "resize", "crop", "convert", "extract", "pack"}
+    action_arg = str(arguments.get("action") or "").strip().lower()
+
+    if tool.name in (*_FILE_READ_TOOLS, *_FILE_WRITE_TOOLS, *_HYBRID_FILE_TOOLS):
+        for p_key in ("path", "output_path", "dest"):
+            raw_path = arguments.get(p_key)
+            if not raw_path:
+                continue
             target = Path(str(raw_path))
             if not target.is_absolute() and context.workspace_root:
                 target = context.workspace_root / target
             sensitive_reason = _is_sensitive_path(target)
             if sensitive_reason:
                 return PermissionDecision(PermissionAction.DENY, sensitive_reason, is_monotonic_deny=True)
-            if tool.name in ("write", "edit") and is_git_metadata_path(target, context.workspace_root):
+            is_write_op = tool.name in _FILE_WRITE_TOOLS or (
+                tool.name in _HYBRID_FILE_TOOLS and (p_key in ("output_path", "dest") or action_arg in _WRITE_ACTIONS)
+            )
+            if is_write_op and is_git_metadata_path(target, context.workspace_root):
                 return PermissionDecision(
                     PermissionAction.DENY,
                     "单调守卫拦截：禁止通过文件工具修改 .git 元数据目录（防止 Git Hook 提权）",
@@ -258,7 +269,7 @@ def evaluate_permission(
 
     # 1.5 未绑定项目文件夹（workspace_root is None）时的边界拦截
     if context.workspace_root is None:
-        if tool.name in ("read", "glob", "grep", "write", "edit"):
+        if tool.name in (*_FILE_READ_TOOLS, *_FILE_WRITE_TOOLS, *_HYBRID_FILE_TOOLS):
             raw_path = str(arguments.get("path") or "").strip()
             if not raw_path or not Path(raw_path).is_absolute():
                 return PermissionDecision(
@@ -266,7 +277,7 @@ def evaluate_permission(
                     "当前会话未绑定项目文件夹，请先在输入框上方选择项目目录后再执行本地文件操作。",
                     is_monotonic_deny=True,
                 )
-        elif tool.name == "shell":
+        elif tool.name == "shell" and (not action_arg or action_arg == "run"):
             raw_cwd = str(arguments.get("cwd") or "").strip()
             if not raw_cwd or not Path(raw_cwd).is_absolute():
                 return PermissionDecision(
@@ -288,7 +299,7 @@ def evaluate_permission(
     suggested_pattern: str | None = None
     reason = ""
 
-    if tool.name in ("read", "glob", "grep"):
+    if tool.name in _FILE_READ_TOOLS:
         raw_path = arguments.get("path")
         if raw_path:
             target = Path(str(raw_path))
@@ -306,6 +317,40 @@ def evaluate_permission(
                 reason = f"访问工作区外路径：{target}"
                 suggested_pattern = str(target.resolve().parent)
 
+    elif tool.name in _HYBRID_FILE_TOOLS:
+        raw_path = str(arguments.get("output_path") or arguments.get("dest") or arguments.get("path") or "")
+        target = Path(raw_path) if raw_path else None
+        if target and not target.is_absolute() and context.workspace_root:
+            target = context.workspace_root / target
+        if action_arg in _WRITE_ACTIONS:
+            base_action = PermissionAction.ASK
+            reason = f"{tool.name} ({action_arg})：{target}"
+            suggested_pattern = str(target.resolve().parent) if target else None
+        else:
+            base_action = PermissionAction.ALLOW
+            if target and (context.workspace_root is None or not _is_inside_workspace(target, context.workspace_root)):
+                base_action = PermissionAction.ASK
+                reason = f"读取工作区外文件：{target}"
+                suggested_pattern = str(target.resolve().parent)
+
+    elif tool.name == "clipboard":
+        if action_arg == "write":
+            base_action = PermissionAction.ASK
+            reason = "写入系统剪贴板"
+            suggested_pattern = "clipboard:write"
+        else:
+            base_action = PermissionAction.ALLOW
+
+    elif tool.name == "open_path":
+        base_action = PermissionAction.ASK
+        reason = f"用系统默认程序打开：{arguments.get('target', '')}"
+        suggested_pattern = None
+
+    elif tool.name == "email_tool":
+        base_action = PermissionAction.ASK
+        reason = f"邮件操作 ({action_arg or 'send'})：{arguments.get('to', '')}"
+        suggested_pattern = None
+
     elif tool.name in ("write", "edit"):
         raw_path = str(arguments.get("path", ""))
         target = Path(raw_path)
@@ -318,9 +363,12 @@ def evaluate_permission(
             reason = f"编辑文件：{target}"
 
     elif tool.name == "shell":
-        cmd = str(arguments.get("command", ""))
-        suggested_pattern = extract_command_prefix(cmd)
-        reason = f"执行命令：{cmd}"
+        if action_arg in ("status", "list", "kill"):
+            base_action = PermissionAction.ALLOW
+        else:
+            cmd = str(arguments.get("command", ""))
+            suggested_pattern = extract_command_prefix(cmd)
+            reason = f"执行命令：{cmd}"
 
     # 4. 会话级“不再询问”规则（fallback：仅消解 ASK，绝不覆盖 DENY）
     if base_action == PermissionAction.ASK and suggested_pattern:

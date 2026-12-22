@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator
@@ -34,6 +35,7 @@ from src.tools.sandbox import detect_sandbox_status
 from src.tools.truncation import truncate_and_spill
 
 router = APIRouter(tags=["conversations & chat"])
+logger = logging.getLogger("desktop_agent")
 
 
 class CreateConversationRequest(BaseModel):
@@ -57,10 +59,11 @@ class ChatStreamRequest(BaseModel):
 def _build_agent_system_prompt(project_path: str | None) -> str:
     base_prompt = (
         "你是一个运行在用户本地电脑上的桌面端 AI Agent。\n"
-        "你默认配备了本地工具集：文件与代码工具（read / write / edit / glob / grep）、"
-        "跨平台终端与后台任务工具（shell / job_output / job_list / job_kill）、"
-        "网页抓取工具（web_fetch）以及规划交互工具（todo_write / ask_user）。\n"
-        "当用户请求涉及查看文件、搜索代码、修改文件、运行命令、排查错误或获取网页信息时，"
+        "你默认常驻配备了 9 个核心工具：文件与代码工具（read / write / edit / glob / grep）、"
+        "跨平台终端与后台任务工具（shell）、网页抓取（web_fetch）、交互提问（ask_user）以及懒加载检索工具（tool_search）。\n"
+        "此外，系统还内置了按需懒加载扩展工具（PDF 解析、Excel/CSV 表格、Word 文档、图片处理、邮件收发、剪贴板、打开文件、压缩包、任务清单等）；"
+        "当用户请求涉及这些能力时，请先调用 tool_search(query) 按需加载，再直接调用对应工具。\n"
+        "当用户请求涉及查看文件、搜索代码、修改文件、运行命令或获取网页信息时，"
         "请优先主动调用对应内置工具获取真实结果后再作答，切勿凭空编造。\n"
         "当用户要求创建或写入文件而目标文件已存在时，不要擅自跳过操作，请直接调用 write（由系统审批卡片向用户确认是否覆盖）或明确询问用户是否覆盖。"
     )
@@ -485,8 +488,7 @@ async def chat_stream(
         if not registry.list_all():
             load_all_tools()
         sandbox_status = detect_sandbox_status()
-        allowed_tools = [t for t in registry.list_enabled() if is_tool_allowed(user["role"], t)]
-        tool_schemas = [t.to_function_schema() for t in allowed_tools] or None
+        active_deferred: set[str] = set()
         tool_ctx = ToolContext(
             conversation_id=body.conversation_id,
             user_id=user["id"],
@@ -500,49 +502,59 @@ async def chat_stream(
         max_rounds = 20
 
         for _round in range(max_rounds):
+            allowed_tools = [
+                t for t in registry.list_for_session(active_deferred) if is_tool_allowed(user["role"], t)
+            ]
+            tool_schemas = [t.to_function_schema() for t in allowed_tools] or None
             round_content: list[str] = []
             round_tool_calls: list[dict[str, Any]] = []
             had_error = False
 
-            async for evt, payload in stream_chat_with_failover(
-                user=user,
-                model_row=model_dict,
-                provider_row=provider_dict,
-                messages=safe_history,
-                tools=tool_schemas,
-            ):
-                if evt in ("delta", "thinking") and ttft_ms == 0:
-                    ttft_ms = int((time.perf_counter() - start) * 1000)
-                if evt == "delta":
-                    delta_txt = pii.unmask_text(payload.get("delta", ""))
-                    payload = {**payload, "delta": delta_txt}
-                    full_content.append(delta_txt)
-                    round_content.append(delta_txt)
-                    yield _sse(evt, payload)
-                elif evt == "thinking":
-                    think_txt = pii.unmask_text(payload.get("delta", ""))
-                    payload = {**payload, "delta": think_txt}
-                    full_thinking.append(think_txt)
-                    yield _sse(evt, payload)
-                elif evt == "tool_calls":
-                    round_tool_calls = payload.get("tool_calls") or []
-                elif evt == "usage":
-                    input_tokens += payload.get("input_tokens", 0)
-                    output_tokens += payload.get("output_tokens", 0)
-                    cache_hit_tokens += payload.get("cache_hit_tokens", 0)
-                elif evt == "error":
-                    had_error = True
-                    err_msg = str(payload.get("message", ""))
-                    if (
-                        "429" in err_msg
-                        or "频率超限" in err_msg
-                        or "额度不足" in err_msg
-                        or "rate limit" in err_msg.lower()
-                    ):
-                        status_code = 429
-                    else:
-                        status_code = 502
-                    yield _sse(evt, payload)
+            try:
+                async for evt, payload in stream_chat_with_failover(
+                    user=user,
+                    model_row=model_dict,
+                    provider_row=provider_dict,
+                    messages=safe_history,
+                    tools=tool_schemas,
+                ):
+                    if evt in ("delta", "thinking") and ttft_ms == 0:
+                        ttft_ms = int((time.perf_counter() - start) * 1000)
+                    if evt == "delta":
+                        delta_txt = pii.unmask_text(payload.get("delta", ""))
+                        payload = {**payload, "delta": delta_txt}
+                        full_content.append(delta_txt)
+                        round_content.append(delta_txt)
+                        yield _sse(evt, payload)
+                    elif evt == "thinking":
+                        think_txt = pii.unmask_text(payload.get("delta", ""))
+                        payload = {**payload, "delta": think_txt}
+                        full_thinking.append(think_txt)
+                        yield _sse(evt, payload)
+                    elif evt == "tool_calls":
+                        round_tool_calls = payload.get("tool_calls") or []
+                    elif evt == "usage":
+                        input_tokens += payload.get("input_tokens", 0)
+                        output_tokens += payload.get("output_tokens", 0)
+                        cache_hit_tokens += payload.get("cache_hit_tokens", 0)
+                    elif evt == "error":
+                        had_error = True
+                        err_msg = str(payload.get("message", ""))
+                        if (
+                            "429" in err_msg
+                            or "频率超限" in err_msg
+                            or "额度不足" in err_msg
+                            or "rate limit" in err_msg.lower()
+                        ):
+                            status_code = 429
+                        else:
+                            status_code = 502
+                        yield _sse(evt, payload)
+            except Exception as exc:
+                logger.exception("Chat stream round failed: %s", exc)
+                had_error = True
+                status_code = 500
+                yield _sse("error", {"message": f"推理流异常：{exc}"})
 
             if had_error or not round_tool_calls:
                 break
@@ -689,6 +701,11 @@ async def chat_stream(
                     from src.tools.base import ToolResult
                     res = ToolResult(False, error=f"工具执行异常：{exc}")
                 dur_ms = int((time.perf_counter() - t0) * 1000)
+
+                # 若为 tool_search 懒加载检索，将命中的工具动态挂载到当前会话
+                if t_name == "tool_search" and res.ok:
+                    for activated in res.metadata.get("activated_tools") or []:
+                        active_deferred.add(str(activated))
 
                 raw_out = res.output if res.ok else (res.error or res.output or "执行失败")
                 # 4. 大输出首尾截断 + 落盘
