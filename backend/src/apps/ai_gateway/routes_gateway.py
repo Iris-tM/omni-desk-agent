@@ -53,6 +53,7 @@ class ModelCreate(BaseModel):
     input_price_per_m: float | None = None
     output_price_per_m: float | None = None
     system_prompt: str | None = None
+    dedicated_api_key: str | None = None
     is_default: bool = False
     enabled: bool = True
 
@@ -66,6 +67,7 @@ class ModelUpdate(BaseModel):
     input_price_per_m: float | None = None
     output_price_per_m: float | None = None
     system_prompt: str | None = None
+    dedicated_api_key: str | None = None
     enabled: bool | None = None
 
 
@@ -352,6 +354,110 @@ async def add_provider_key(
     finally:
         await db.close()
     return {"id": kid, "api_key_masked": mask_api_key(body.api_key)}
+
+
+@router.post("/keys/verify-all")
+async def verify_all_provider_keys(
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    """批量查验所有厂商 API Key 是否有效或已过期，并更新数据库状态。"""
+    import httpx
+    from src.apps.ai_gateway.gateway import DEFAULT_OPENAI_COMPAT_URLS
+
+    db = await get_db()
+    try:
+        async with db.execute(
+            """
+            SELECT k.id, k.provider_id, k.api_key, p.name AS provider_name, p.type AS p_type, p.base_url
+            FROM provider_keys k
+            JOIN providers p ON p.id = k.provider_id
+            """
+        ) as cur:
+            rows = [dict(r) for r in await cur.fetchall()]
+
+        healthy = 0
+        invalid = 0
+        cooldown = 0
+        details: list[dict[str, Any]] = []
+
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            for r in rows:
+                ptype = r["p_type"]
+                key = str(r["api_key"] or "").strip()
+                new_status = "healthy"
+                reason = "有效"
+                try:
+                    if ptype == "gemini":
+                        root = (r["base_url"] or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+                        resp = await client.get(f"{root}/models?key={key}")
+                    else:
+                        base_url = r["base_url"] or DEFAULT_OPENAI_COMPAT_URLS.get(ptype, "")
+                        if not base_url:
+                            new_status = "healthy"
+                            reason = "跳过（无探测地址）"
+                            resp = None
+                        else:
+                            resp = await client.get(
+                                f"{str(base_url).rstrip('/')}/models",
+                                headers={"Authorization": f"Bearer {key}"},
+                            )
+                    if resp is not None:
+                        if resp.status_code in (401, 403):
+                            new_status = "invalid"
+                            reason = f"已过期或无效 (HTTP {resp.status_code})"
+                        elif resp.status_code == 429:
+                            new_status = "cooldown"
+                            reason = "限流冷却 (HTTP 429)"
+                        elif resp.status_code < 500:
+                            new_status = "healthy"
+                            reason = "有效"
+                        else:
+                            reason = f"上游异常 (HTTP {resp.status_code})"
+                except Exception as exc:
+                    reason = f"网络超时/异常：{exc}"
+
+                await db.execute("UPDATE provider_keys SET status = ? WHERE id = ?", (new_status, r["id"]))
+                if new_status == "invalid":
+                    invalid += 1
+                elif new_status == "cooldown":
+                    cooldown += 1
+                else:
+                    healthy += 1
+                details.append(
+                    {
+                        "id": r["id"],
+                        "provider_name": r["provider_name"],
+                        "api_key_masked": mask_api_key(key),
+                        "status": new_status,
+                        "reason": reason,
+                    }
+                )
+        await db.commit()
+    finally:
+        await db.close()
+
+    return {
+        "total": len(rows),
+        "healthy": healthy,
+        "invalid": invalid,
+        "cooldown": cooldown,
+        "details": details,
+    }
+
+
+@router.delete("/keys/expired")
+async def delete_expired_provider_keys(
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    """批量删除所有状态为 invalid（已过期/失效）的厂商 API Key。"""
+    db = await get_db()
+    try:
+        cur = await db.execute("DELETE FROM provider_keys WHERE status = 'invalid'")
+        deleted = cur.rowcount or 0
+        await db.commit()
+    finally:
+        await db.close()
+    return {"ok": True, "deleted": deleted}
 
 
 @router.post("/providers/{provider_id}/test")
@@ -701,8 +807,8 @@ async def create_model(
             INSERT INTO models (
                 id, provider_id, alias, model_id, display_name, capability,
                 fallback_model_id, supports_thinking, temperature, max_tokens,
-                input_price_per_m, output_price_per_m, system_prompt, is_default, enabled
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                input_price_per_m, output_price_per_m, system_prompt, dedicated_api_key, is_default, enabled
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 mid,
@@ -718,6 +824,7 @@ async def create_model(
                 in_price,
                 out_price,
                 body.system_prompt,
+                body.dedicated_api_key.strip() if body.dedicated_api_key else None,
                 1 if body.is_default else 0,
                 1 if body.enabled else 0,
             ),

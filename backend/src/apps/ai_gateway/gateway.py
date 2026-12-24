@@ -362,7 +362,11 @@ async def stream_chat_with_failover(
     """
     sem = get_user_semaphore(user["id"], user["max_concurrency"])
     async with sem:
-        keys = await _load_healthy_keys(provider_row["id"])
+        dedicated_key = (model_row.get("dedicated_api_key") or "").strip()
+        if dedicated_key:
+            keys = [{"id": "model-dedicated", "api_key": dedicated_key, "weight": 1}]
+        else:
+            keys = await _load_healthy_keys(provider_row["id"])
         if not keys and provider_row["type"] != "ollama":
             # 若主模型无可用 Key 且尚未发出首字，尝试 Fallback 降级
             fb_id = model_row.get("fallback_model_id")

@@ -19,6 +19,7 @@ import {
   MessageSquareDot,
 } from 'lucide-react';
 import { AiGatewayApp } from './apps/ai-gateway';
+import { KnowledgeBaseApp } from './apps/knowledge-base';
 import { AmbientCanvas } from './components/AmbientCanvas';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { LoginView } from './components/LoginView';
@@ -133,6 +134,7 @@ export const App: React.FC = () => {
   const [isResizing, setIsResizing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gatewayOpen, setGatewayOpen] = useState(false);
+  const [kbOpen, setKbOpen] = useState(false);
   const [convSearchOpen, setConvSearchOpen] = useState(false);
   const [convSearchQuery, setConvSearchQuery] = useState('');
   const [models, setModels] = useState<ModelOption[]>(DEFAULT_MODELS);
@@ -1350,6 +1352,8 @@ export const App: React.FC = () => {
               onOpenApp={(appId) => {
                 if (appId === 'ai-gateway' && currentUser.role === 'admin') {
                   setGatewayOpen(true);
+                } else if (appId === 'knowledge-base') {
+                  setKbOpen(true);
                 }
               }}
               pendingApproval={pendingApproval}
@@ -1394,6 +1398,13 @@ export const App: React.FC = () => {
               if (colorMode === 'light') setColorMode('dark');
             }}
             onClose={() => setSettingsOpen(false)}
+          />
+
+          <KnowledgeBaseApp
+            open={kbOpen}
+            lang={lang}
+            models={models}
+            onClose={() => setKbOpen(false)}
           />
 
           {currentUser.role === 'admin' && (

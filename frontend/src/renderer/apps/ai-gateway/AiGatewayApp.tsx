@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { CustomSelect } from '../../components/CustomSelect';
+import { ProviderKeysPanel } from '../../components/ProviderKeysPanel';
 import {
   api,
   type ApiLogDetail,
@@ -42,7 +43,7 @@ interface AiGatewayModalProps {
   onClose: () => void;
 }
 
-type GatewayTab = 'overview' | 'models' | 'users' | 'test';
+type GatewayTab = 'overview' | 'models' | 'keys' | 'users' | 'test';
 type TestMode = 'llm' | 'image' | 'video' | 'speech' | 'decisions' | 'embedding';
 
 interface TestResultItem {
@@ -106,6 +107,7 @@ export const AiGatewayModal: React.FC<AiGatewayModalProps> = ({
   const [pType, setPType] = useState('openai_compatible');
   const [pBaseUrl, setPBaseUrl] = useState('');
   const [pApiKey, setPApiKey] = useState('');
+  const [keySourceMode, setKeySourceMode] = useState<'pool' | 'dedicated'>('pool');
   const [mModelId, setMModelId] = useState('');
   const [mCapabilities, setMCapabilities] = useState<string[]>(['llm']);
   const [mInPrice, setMInPrice] = useState('0');
@@ -392,6 +394,13 @@ export const AiGatewayModal: React.FC<AiGatewayModalProps> = ({
             <span>{isZh ? '模型' : 'Models'}</span>
           </button>
           <button
+            className={`modal-nav-item ${tab === 'keys' ? 'active' : ''}`}
+            onClick={() => setTab('keys')}
+          >
+            <KeyRound size={15} strokeWidth={1.5} />
+            <span>{isZh ? '厂商密钥' : 'API Keys'}</span>
+          </button>
+          <button
             className={`modal-nav-item ${tab === 'users' ? 'active' : ''}`}
             onClick={() => setTab('users')}
           >
@@ -586,6 +595,8 @@ export const AiGatewayModal: React.FC<AiGatewayModalProps> = ({
             </div>
           )}
 
+          {tab === 'keys' && <ProviderKeysPanel lang={lang} />}
+
           {/* ================= 2. 模型 ================= */}
           {tab === 'models' && (
             <div className="settings-stack">
@@ -626,6 +637,7 @@ export const AiGatewayModal: React.FC<AiGatewayModalProps> = ({
                       setMInPrice('0');
                       setMOutPrice('0');
                       setMSysPrompt('');
+                      setKeySourceMode('pool');
                       setShowApiKey(false);
                       setAddModelOpen(true);
                     }}
@@ -1415,6 +1427,7 @@ export const AiGatewayModal: React.FC<AiGatewayModalProps> = ({
                     (p) => p.name.toLowerCase() === providerName.toLowerCase() && p.type === pType
                   );
                   let providerId = existing?.id;
+                  let dedicatedKey: string | undefined;
                   if (!providerId) {
                     const created = await api.createProvider({
                       name: providerName,
@@ -1423,8 +1436,9 @@ export const AiGatewayModal: React.FC<AiGatewayModalProps> = ({
                       api_key: pApiKey.trim() || undefined,
                     });
                     providerId = created.id;
-                  } else if (pApiKey.trim()) {
-                    await api.addProviderKey(providerId, pApiKey.trim());
+                  } else if (keySourceMode === 'dedicated' && pApiKey.trim()) {
+                    // 已有厂商时，新填写的 Key 默认作为该模型专属，不写入厂商公共密钥池
+                    dedicatedKey = pApiKey.trim();
                   }
 
                   await api.createModel({
@@ -1435,8 +1449,9 @@ export const AiGatewayModal: React.FC<AiGatewayModalProps> = ({
                     capability: mCapabilities.join(','),
                     capabilities: mCapabilities,
                     system_prompt: mSysPrompt.trim() || undefined,
+                    ...(dedicatedKey ? { dedicated_api_key: dedicatedKey } : {}),
                     is_default: models.length === 0,
-                  });
+                  } as Parameters<typeof api.createModel>[0]);
                 }
                 setEditingModelId(null);
                 setAddModelOpen(false);
@@ -1530,8 +1545,63 @@ export const AiGatewayModal: React.FC<AiGatewayModalProps> = ({
                 value={pBaseUrl}
                 onChange={(e) => setPBaseUrl(e.target.value)}
               />
-              {pType !== 'ollama' && (
+              {pType !== 'ollama' && (() => {
+                const matchedProvider = !editingModelId
+                  ? providers.find(
+                      (p) =>
+                        p.name.toLowerCase() === (pName.trim() || pType).toLowerCase() &&
+                        p.type === pType
+                    )
+                  : null;
+                return (
                 <>
+                  {matchedProvider && (
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        gap: 4,
+                        padding: 3,
+                        borderRadius: 8,
+                        background: 'var(--surface-hover)',
+                        alignSelf: 'flex-start',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setKeySourceMode('pool');
+                          setPApiKey('');
+                        }}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: 6,
+                          border: 'none',
+                          fontSize: 12,
+                          cursor: 'pointer',
+                          background: keySourceMode === 'pool' ? 'var(--accent)' : 'transparent',
+                          color: keySourceMode === 'pool' ? 'var(--accent-ink)' : 'var(--ink-secondary)',
+                        }}
+                      >
+                        使用已有厂商密钥池
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setKeySourceMode('dedicated')}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: 6,
+                          border: 'none',
+                          fontSize: 12,
+                          cursor: 'pointer',
+                          background: keySourceMode === 'dedicated' ? 'var(--accent)' : 'transparent',
+                          color: keySourceMode === 'dedicated' ? 'var(--accent-ink)' : 'var(--ink-secondary)',
+                        }}
+                      >
+                        添加专属 Key（不入厂商池）
+                      </button>
+                    </div>
+                  )}
+                  {(!matchedProvider || keySourceMode === 'dedicated') && (
                   <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                     <input
                       className="field-input"
@@ -1540,7 +1610,9 @@ export const AiGatewayModal: React.FC<AiGatewayModalProps> = ({
                       placeholder={
                         editingModelId
                           ? 'Add another API key to pool (optional)'
-                          : 'API Key (required for new provider)'
+                          : matchedProvider
+                            ? '输入该模型专属 API Key（仅此模型使用，不加入厂商密钥池）'
+                            : 'API Key (required for new provider)'
                       }
                       value={pApiKey}
                       onChange={(e) => setPApiKey(e.target.value)}
@@ -1555,8 +1627,10 @@ export const AiGatewayModal: React.FC<AiGatewayModalProps> = ({
                       {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
                     </button>
                   </div>
+                  )}
                 </>
-              )}
+                );
+              })()}
               <textarea
                 className="composer-textarea"
                 style={{ border: '0.75px solid var(--hairline)', padding: 8, borderRadius: 4 }}

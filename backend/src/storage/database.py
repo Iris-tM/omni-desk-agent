@@ -206,6 +206,7 @@ async def init_db() -> None:
         await _ensure_column(db, "models", "input_price_per_m", "REAL NOT NULL DEFAULT 0.0")
         await _ensure_column(db, "models", "output_price_per_m", "REAL NOT NULL DEFAULT 0.0")
         await _ensure_column(db, "models", "system_prompt", "TEXT")
+        await _ensure_column(db, "models", "dedicated_api_key", "TEXT")
         await _ensure_column(db, "messages", "tool_steps", "TEXT")
 
         # 首次启动初始化默认管理员 (admin / admin123) 及默认网关 API Key

@@ -51,4 +51,4 @@
 | 02 | **主界面聊天功能优化 (Chat UI)** | v0.2 | 进行中 | [prd-chat-ui.md](./prd-chat-ui.md) |
 | 03 | **工具管理 (Tool Management)** | v0.3 | 规划中（骨架已落地） | [prd-tool-management.md](./prd-tool-management.md) |
 | 04 | **多智能体与上下文工程 (Multi-Agent & Context)** | v0.4 | 待规划 | `prd-multi-agent-context.md`（待创建） |
-| 05 | **内置专用应用框架与扩展 (Built-in Apps)** | v0.5+ | 待规划 | `prd-builtin-apps.md`（待创建） |
+| 05 | **内置专用应用框架与扩展 (Built-in Apps)** | v0.5+ | 进行中 | [prd-knowledge-base.md](./prd-knowledge-base.md)（知识库 RAG） |

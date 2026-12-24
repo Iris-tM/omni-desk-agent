@@ -2672,3 +2672,121 @@ body,
   flex-shrink: 0;
   -webkit-app-region: drag;
 }
+
+/* Knowledge Base Hover States & Floating Tooltip (No Hairline Border, 7-Theme Adapted) */
+.kb-floating-tooltip {
+  position: fixed;
+  z-index: 1200;
+  max-width: 280px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--surface-modal);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  pointer-events: none;
+  word-break: break-word;
+  animation: kb-tooltip-in 0.13s ease-out;
+}
+
+[data-theme='apple-dark'] .kb-floating-tooltip {
+  background: #303033;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme='astrolabe'] .kb-floating-tooltip,
+[data-theme='noel'] .kb-floating-tooltip,
+[data-theme='starlight'] .kb-floating-tooltip {
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5);
+}
+
+.kb-floating-tooltip-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+@keyframes kb-tooltip-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.kb-doc-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: none;
+  background: var(--surface-hover);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.kb-doc-card:hover {
+  background: var(--surface-active);
+}
+
+.kb-list-item {
+  transition: background 0.15s ease;
+}
+
+.kb-list-item:not(.active):hover {
+  background: var(--surface-hover) !important;
+}
+
+.kb-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.kb-icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+.kb-icon-btn.danger:hover {
+  background: rgba(217, 56, 72, 0.14);
+  color: #d93848;
+}
+
+.kb-btn-subtle {
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.kb-btn-subtle:hover:not(:disabled) {
+  background: var(--surface-active) !important;
+}
+
+.kb-trace-action {
+  border-radius: 6px;
+  padding: 3px 6px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.kb-trace-action:hover {
+  background: var(--surface-hover) !important;
+  color: var(--ink-primary) !important;
+}
